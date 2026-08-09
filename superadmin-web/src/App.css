@@ -1,0 +1,59 @@
+.App {
+  min-height: 100vh;
+}
+
+.site-layout-header {
+  background: #ffffff !important;
+  padding: 0 24px;
+  box-shadow: 0 1px 4px rgba(0,21,41,.08);
+  z-index: 1;
+}
+
+.header-content {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  height: 100%;
+  gap: 16px;
+}
+
+.site-layout-content {
+  margin: 24px;
+  padding: 24px;
+  min-height: calc(100vh - 64px - 48px);
+  background: #f8fafc;
+  border-radius: 12px;
+}
+
+.page-container {
+  width: 100%;
+}
+
+.logo {
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #f0f0f0;
+  border-right: 1px solid #f0f0f0;
+}
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #f0f2f5;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 420px;
+}
+
+.ant-card {
+  border-radius: 8px;
+}
