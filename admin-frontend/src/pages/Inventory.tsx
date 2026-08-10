@@ -8,6 +8,8 @@ import { inventoryLogAPI } from "../api/inventoryLogAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
 import { productVariantAPI } from "../api/productVariantAPI";
 import { packagingBatchAPI } from "../api/packagingBatchAPI";
+import { packagingMaterialAPI, PackagingMaterial } from "../api/packagingMaterialAPI";
+import { packagingMaterialImportAPI, PackagingMaterialImport } from "../api/packagingMaterialImportAPI";
 import { ProductVariant } from "../types/Product";
 import { PackagingBatch, PackagingPlan } from "../types/Packaging";
 
@@ -55,6 +57,18 @@ const Inventory: React.FC = () => {
   const [packPreview, setPackPreview] = useState<PackagingPlan | null>(null);
   const [packPreviewLoading, setPackPreviewLoading] = useState(false);
   const [packSubmitting, setPackSubmitting] = useState(false);
+
+  // Nhập kho nguyên liệu vật tư
+  const [materials, setMaterials] = useState<PackagingMaterial[]>([]);
+  const [materialImports, setMaterialImports] = useState<PackagingMaterialImport[]>([]);
+  const [showMaterialImportModal, setShowMaterialImportModal] = useState(false);
+  const [materialImportLoading, setMaterialImportLoading] = useState(false);
+  const [materialImportData, setMaterialImportData] = useState({
+    packaging_material_id: 0,
+    quantity: "",
+    unit_id: 0,
+    import_price: ""
+  });
 
   useEffect(() => {
     fetchData();
@@ -126,6 +140,65 @@ const Inventory: React.FC = () => {
     },
   ];
 
+  const materialImportColumns = [
+    {
+      title: "Vật tư",
+      dataIndex: "packaging_material_id",
+      key: "packaging_material",
+      render: (materialId: number, record: PackagingMaterialImport) => record.packaging_material_name || materials.find(m => m.id === materialId)?.name || "N/A",
+    },
+    {
+      title: "Số lượng",
+      dataIndex: "quantity",
+      key: "quantity",
+    },
+    {
+      title: "Đơn vị",
+      dataIndex: "unit_id",
+      key: "unit",
+      render: (unitId: number) => {
+        const unit = units.find(u => u.id === unitId);
+        return unit ? unit.name : "N/A";
+      },
+    },
+    {
+      title: "Giá nhập",
+      dataIndex: "import_price",
+      key: "import_price",
+      render: (price: number) => price ? `${price.toLocaleString()}₫` : "N/A",
+    },
+    {
+      title: "Ngày nhập",
+      dataIndex: "created_at",
+      key: "created_at",
+      render: (date: string) => date ? new Date(date).toLocaleDateString('vi-VN') : '—',
+    },
+    {
+      title: "Hành động",
+      key: "action",
+      render: (_: any, record: PackagingMaterialImport) => (
+        <Space size="middle">
+          <Button
+            type="link"
+            danger
+            icon={<DeleteOutlined />}
+            onClick={() => {
+              Modal.confirm({
+                title: 'Xác nhận xóa',
+                content: 'Bạn có chắc chắn muốn xóa phiếu nhập này?',
+                okText: 'Xóa',
+                cancelText: 'Hủy',
+                onOk: () => handleDeleteMaterialImport(record.id),
+              });
+            }}
+          >
+            Xóa
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+
   const logColumns = [
     {
       title: "Ngày",
@@ -173,13 +246,15 @@ const Inventory: React.FC = () => {
 
   const fetchData = async () => {
     try {
-      const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData] = await Promise.all([
+      const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData, materialsData, materialImportsData] = await Promise.all([
         inventoryImportAPI.getAll(),
         ingredientAPI.getAll(),
         unitAPI.getAll(),
         inventoryLogAPI.getAll().catch(() => []),
         productVariantAPI.getAll().catch(() => []),
         packagingBatchAPI.getAll().catch(() => []),
+        packagingMaterialAPI.getAll().catch(() => []),
+        packagingMaterialImportAPI.getAll().catch(() => []),
       ]);
       setImports(importsData || []);
       setIngredients(ingredientsData || []);
@@ -187,6 +262,8 @@ const Inventory: React.FC = () => {
       setLogs((logsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
       setVariants(variantsData || []);
       setPackagingBatches(packagingData || []);
+      setMaterials(materialsData || []);
+      setMaterialImports((materialImportsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
     } catch (err) {
       console.error("Error fetching data:", err);
     }
@@ -237,6 +314,58 @@ const Inventory: React.FC = () => {
   const handleDeleteImport = async (id: number) => {
     try {
       await inventoryImportAPI.delete(id);
+      message.success("Xóa phiếu nhập thành công!");
+      await fetchData();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || "Lỗi khi xóa phiếu nhập");
+    }
+  };
+
+  const handleImportMaterialStock = async (values: any) => {
+    const packaging_material_id = values.packaging_material_id || materialImportData.packaging_material_id;
+    const quantity = values.quantity || materialImportData.quantity;
+    const unit_id = values.unit_id || materialImportData.unit_id;
+    const import_price = values.import_price || materialImportData.import_price;
+
+    if (!packaging_material_id) {
+      message.error("Vui lòng chọn vật tư");
+      return;
+    }
+    if (!quantity || Number(quantity) <= 0) {
+      message.error("Số lượng phải lớn hơn 0");
+      return;
+    }
+    if (!unit_id) {
+      message.error("Vui lòng chọn đơn vị");
+      return;
+    }
+    if (!import_price || Number(import_price) < 0) {
+      message.error("Giá nhập không hợp lệ");
+      return;
+    }
+
+    try {
+      setMaterialImportLoading(true);
+      await packagingMaterialImportAPI.create({
+        packaging_material_id,
+        quantity: Number(quantity),
+        unit_id,
+        import_price: Number(import_price)
+      });
+      message.success("Nhập kho vật tư thành công!");
+      setMaterialImportData({ packaging_material_id: 0, quantity: "", unit_id: 0, import_price: "" });
+      setShowMaterialImportModal(false);
+      await fetchData();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || "Lỗi khi nhập kho vật tư");
+    } finally {
+      setMaterialImportLoading(false);
+    }
+  };
+
+  const handleDeleteMaterialImport = async (id: number) => {
+    try {
+      await packagingMaterialImportAPI.delete(id);
       message.success("Xóa phiếu nhập thành công!");
       await fetchData();
     } catch (err: any) {
@@ -381,7 +510,7 @@ const Inventory: React.FC = () => {
         items={[
           {
             key: "import",
-            label: "Nhập kho",
+            label: "Nhập kho nguyên liệu chế biến",
             children: (
               <>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
@@ -402,6 +531,34 @@ const Inventory: React.FC = () => {
                   rowKey="id"
                   loading={loading}
                   pagination={{ pageSize: 10 }}
+                />
+              </>
+            ),
+          },
+          {
+            key: "material-import",
+            label: "Nhập kho nguyên liệu vật tư",
+            children: (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+                  <Button
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={() => {
+                      setMaterialImportData({ packaging_material_id: 0, quantity: "", unit_id: 0, import_price: "" });
+                      setShowMaterialImportModal(true);
+                    }}
+                  >
+                    Nhập kho
+                  </Button>
+                </div>
+                <Table
+                  columns={materialImportColumns}
+                  dataSource={materialImports}
+                  rowKey="id"
+                  loading={loading}
+                  pagination={{ pageSize: 10 }}
+                  locale={{ emptyText: "Chưa có phiếu nhập vật tư nào" }}
                 />
               </>
             ),
@@ -644,6 +801,76 @@ const Inventory: React.FC = () => {
 
           <Form.Item>
             <Button type="primary" htmlType="submit" loading={loading}>
+              Nhập kho
+            </Button>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Nhập kho vật tư"
+        open={showMaterialImportModal}
+        onCancel={() => setShowMaterialImportModal(false)}
+        footer={null}
+        destroyOnClose
+      >
+        <Form onFinish={handleImportMaterialStock} layout="vertical">
+          <Form.Item
+            label="Vật tư"
+            name="packaging_material_id"
+            rules={[{ required: true, message: 'Vui lòng chọn vật tư' }]}
+          >
+            <Select placeholder="Chọn vật tư" showSearch optionFilterProp="children">
+              {materials.map(m => (
+                <Select.Option key={m.id} value={m.id}>
+                  {m.name}
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item
+            label="Số lượng"
+            name="quantity"
+            rules={[{ required: true, message: 'Vui lòng nhập số lượng' }]}
+          >
+            <InputNumber
+              min={0}
+              step={0.01}
+              placeholder="Nhập số lượng"
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+
+          <Form.Item
+            label="Đơn vị"
+            name="unit_id"
+            rules={[{ required: true, message: 'Vui lòng chọn đơn vị' }]}
+          >
+            <Select placeholder="Chọn đơn vị">
+              {units.map(unit => (
+                <Select.Option key={unit.id} value={unit.id}>
+                  {unit.symbol}
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item
+            label="Giá nhập (₫ / đơn vị)"
+            name="import_price"
+            rules={[{ required: true, message: 'Vui lòng nhập giá nhập' }]}
+          >
+            <InputNumber
+              min={0}
+              step={0.01}
+              placeholder="Nhập giá"
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+
+          <Form.Item>
+            <Button type="primary" htmlType="submit" loading={materialImportLoading}>
               Nhập kho
             </Button>
           </Form.Item>
