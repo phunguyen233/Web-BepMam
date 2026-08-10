@@ -6,6 +6,7 @@ import { API_KEY } from "../api/shopApiClient";
 import customersAPI from "../api/customersAPI";
 import ordersAPI from "../api/ordersAPI";
 import { toast } from "react-toastify";
+import { cartItemKey } from "../utils/cart";
 
 export default function Cart() {
   const [cart, setCart] = useState<Array<any>>([]);
@@ -30,23 +31,23 @@ export default function Cart() {
     try { window.dispatchEvent(new Event('cartChange')); } catch {}
   };
 
-  const inc = (id: any) => {
+  const inc = (key: string) => {
     const next = cart.map((c) => {
-      if (c.id !== id) return c;
+      if (cartItemKey(c) !== key) return c;
       const desired = (c.quantity || 1) + 1;
       return { ...c, quantity: desired };
     });
     save(next);
   };
 
-  const dec = (id: any) => {
-    let next = cart.map((c) => (c.id === id ? { ...c, quantity: (c.quantity || 1) - 1 } : c));
+  const dec = (key: string) => {
+    let next = cart.map((c) => (cartItemKey(c) === key ? { ...c, quantity: (c.quantity || 1) - 1 } : c));
     next = next.filter((c) => c.quantity > 0);
     save(next);
   };
 
-  const remove = (id: any) => {
-    const next = cart.filter((c) => c.id !== id);
+  const remove = (key: string) => {
+    const next = cart.filter((c) => cartItemKey(c) !== key);
     save(next);
   };
 
@@ -135,6 +136,7 @@ export default function Cart() {
       // Create order via API key
       const orderItems = cart.map((c) => ({
         product_id: c.id,
+        product_variant_id: c.product_variant_id,
         quantity: c.quantity || 1,
         price: c.gia_ban || c.price || 0
       }));
@@ -245,8 +247,8 @@ export default function Cart() {
 
                   <div className="py-4 space-y-4 border-b border-gray-200 text-sm">
                     {cart.map((c, index) => (
-                      <div key={c.id} className="flex justify-between">
-                        <span className="text-gray-600">{index + 1}. {c.ten_san_pham} {c.quantity > 1 ? `(x${c.quantity})` : ''}</span>
+                      <div key={cartItemKey(c)} className="flex justify-between">
+                        <span className="text-gray-600">{index + 1}. {c.ten_san_pham}{c.variant_name ? ` (${c.variant_name})` : ''} {c.quantity > 1 ? `(x${c.quantity})` : ''}</span>
                         <span className="font-semibold text-black">{((c.quantity || 1) * Number(c.gia_ban || c.price || 0)).toLocaleString()} ₫</span>
                       </div>
                     ))}
@@ -288,18 +290,21 @@ export default function Cart() {
               {/* Cart Items */}
               <div className="space-y-4 md:space-y-0">
                 {cart.map((c) => (
-                  <div key={c.id} className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center border-b border-gray-100 pb-4 md:py-4">
-                    
+                  <div key={cartItemKey(c)} className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center border-b border-gray-100 pb-4 md:py-4">
+
                     {/* Product Info */}
                     <div className="col-span-1 md:col-span-5 flex items-center gap-4">
                       <div className="w-16 h-16 shrink-0">
-                        <img 
-                          src={require('../api/imageHelper').resolveImageUrl(c.hinh_anh || c.image_url)} 
-                          alt={c.ten_san_pham} 
+                        <img
+                          src={require('../api/imageHelper').resolveImageUrl(c.hinh_anh || c.image_url)}
+                          alt={c.ten_san_pham}
                           className="w-full h-full object-cover rounded-md"
                         />
                       </div>
-                      <div className="font-semibold text-gray-800 text-[14px]">{c.ten_san_pham}</div>
+                      <div className="font-semibold text-gray-800 text-[14px]">
+                        {c.ten_san_pham}
+                        {c.variant_name && <span className="text-gray-500 font-normal"> ({c.variant_name})</span>}
+                      </div>
                     </div>
 
                     {/* Price */}
@@ -314,9 +319,9 @@ export default function Cart() {
                     <div className="col-span-1 md:col-span-2 flex md:justify-center items-center">
                       <span className="md:hidden text-gray-500 mr-2 text-sm">Số lượng:</span>
                       <div className="flex items-center gap-3">
-                        <button onClick={() => dec(c.id)} className="text-gray-500 hover:text-green-600 p-1 text-lg leading-none">-</button>
+                        <button onClick={() => dec(cartItemKey(c))} className="text-gray-500 hover:text-green-600 p-1 text-lg leading-none">-</button>
                         <span className="text-[14px] font-medium w-4 text-center">{c.quantity || 1}</span>
-                        <button onClick={() => inc(c.id)} className="text-gray-500 hover:text-green-600 p-1 text-lg leading-none">+</button>
+                        <button onClick={() => inc(cartItemKey(c))} className="text-gray-500 hover:text-green-600 p-1 text-lg leading-none">+</button>
                       </div>
                     </div>
 
@@ -330,8 +335,8 @@ export default function Cart() {
 
                     {/* Remove Action */}
                     <div className="col-span-1 md:col-span-1 flex md:justify-center items-center">
-                      <button 
-                        onClick={() => remove(c.id)} 
+                      <button
+                        onClick={() => remove(cartItemKey(c))}
                         className="w-7 h-7 rounded-full bg-gray-100 flex items-center justify-center text-gray-500 hover:bg-red-100 hover:text-red-600 transition-colors"
                         title="Xóa"
                       >

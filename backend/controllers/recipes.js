@@ -4,9 +4,10 @@ exports.getAllRecipes = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
     const result = await db.query(
-      `SELECT r.*, p.name AS product_name
+      `SELECT r.*, p.name AS product_name, pv.name AS variant_name, pv.volume_ml
        FROM recipes r
-       LEFT JOIN products p ON r.product_id = p.id
+       JOIN product_variants pv ON r.product_variant_id = pv.id
+       JOIN products p ON pv.product_id = p.id
        WHERE p.shop_id = $1
        ORDER BY r.id`,
       [shop_id]
@@ -22,9 +23,10 @@ exports.getRecipeById = async (req, res, next) => {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
     const result = await db.query(
-      `SELECT r.*, p.name AS product_name
+      `SELECT r.*, p.name AS product_name, pv.name AS variant_name, pv.volume_ml
        FROM recipes r
-       LEFT JOIN products p ON r.product_id = p.id
+       JOIN product_variants pv ON r.product_variant_id = pv.id
+       JOIN products p ON pv.product_id = p.id
        WHERE r.id = $1 AND p.shop_id = $2`,
       [id, shop_id]
     );
@@ -39,18 +41,26 @@ exports.getRecipeById = async (req, res, next) => {
 
 exports.createRecipe = async (req, res, next) => {
   try {
-    const { product_id } = req.body;
+    const { product_variant_id } = req.body;
     const shop_id = req.user.shop_id;
-    
-    // Verify product belongs to this shop
-    const productCheck = await db.query('SELECT id FROM products WHERE id = $1 AND shop_id = $2', [product_id, shop_id]);
-    if (productCheck.rows.length === 0) {
-      return res.status(400).json({ error: 'Product not found or does not belong to your shop' });
+
+    // Verify variant belongs to this shop
+    const variantCheck = await db.query(
+      `SELECT pv.id FROM product_variants pv
+       JOIN products p ON pv.product_id = p.id
+       WHERE pv.id = $1 AND p.shop_id = $2`,
+      [product_variant_id, shop_id]
+    );
+    if (variantCheck.rows.length === 0) {
+      return res.status(400).json({ error: 'Variant not found or does not belong to your shop' });
     }
-    
-    const result = await db.query('INSERT INTO recipes (product_id) VALUES ($1) RETURNING *', [product_id]);
+
+    const result = await db.query('INSERT INTO recipes (product_variant_id) VALUES ($1) RETURNING *', [product_variant_id]);
     res.status(201).json(result.rows[0]);
   } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'Biến thể này đã có công thức' });
+    }
     next(error);
   }
 };
@@ -58,23 +68,27 @@ exports.createRecipe = async (req, res, next) => {
 exports.updateRecipe = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { product_id } = req.body;
+    const { product_variant_id } = req.body;
     const shop_id = req.user.shop_id;
-    
+
     // Verify recipe belongs to this shop
     const recipeCheck = await db.query(
       `SELECT r.id FROM recipes r
-       LEFT JOIN products p ON r.product_id = p.id
+       JOIN product_variants pv ON r.product_variant_id = pv.id
+       JOIN products p ON pv.product_id = p.id
        WHERE r.id = $1 AND p.shop_id = $2`,
       [id, shop_id]
     );
     if (recipeCheck.rows.length === 0) {
       return res.status(404).json({ error: 'Recipe not found' });
     }
-    
-    const result = await db.query('UPDATE recipes SET product_id = $1 WHERE id = $2 RETURNING *', [product_id, id]);
+
+    const result = await db.query('UPDATE recipes SET product_variant_id = $1 WHERE id = $2 RETURNING *', [product_variant_id, id]);
     res.json(result.rows[0]);
   } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'Biến thể này đã có công thức' });
+    }
     next(error);
   }
 };
@@ -83,19 +97,23 @@ exports.deleteRecipe = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
-    
+
     // Verify recipe belongs to this shop
     const recipeCheck = await db.query(
       `SELECT r.id FROM recipes r
-       LEFT JOIN products p ON r.product_id = p.id
+       JOIN product_variants pv ON r.product_variant_id = pv.id
+       JOIN products p ON pv.product_id = p.id
        WHERE r.id = $1 AND p.shop_id = $2`,
       [id, shop_id]
     );
     if (recipeCheck.rows.length === 0) {
       return res.status(404).json({ error: 'Recipe not found' });
     }
-    
+
     const result = await db.query('DELETE FROM recipes WHERE id = $1 RETURNING id', [id]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Recipe not found' });
+    }
     res.json({ message: 'Recipe deleted successfully' });
   } catch (error) {
     next(error);

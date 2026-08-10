@@ -1,0 +1,194 @@
+// Get conversion factor from unit A to unit B (both must share the same base unit chain)
+const getConversionFactor = async (client, fromUnitId, toUnitId) => {
+  if (fromUnitId === toUnitId) return 1;
+
+  const unitsResult = await client.query(
+    `SELECT id, base_unit_id, conversion_factor, type
+     FROM units
+     WHERE id = $1 OR id = $2`,
+    [fromUnitId, toUnitId]
+  );
+
+  const units = {};
+  for (const unit of unitsResult.rows) {
+    units[unit.id] = unit;
+  }
+
+  if (!units[fromUnitId] || !units[toUnitId]) {
+    throw new Error(`Unit not found: ${fromUnitId} or ${toUnitId}`);
+  }
+
+  if (units[fromUnitId].type !== units[toUnitId].type) {
+    throw new Error(`Incompatible units: cannot convert ${units[fromUnitId].type} to ${units[toUnitId].type}`);
+  }
+
+  let fromBaseId = fromUnitId;
+  const fromChain = [fromBaseId];
+  while (units[fromBaseId] && units[fromBaseId].base_unit_id) {
+    fromBaseId = units[fromBaseId].base_unit_id;
+    fromChain.push(fromBaseId);
+  }
+
+  let toBaseId = toUnitId;
+  const toChain = [toBaseId];
+  while (units[toBaseId] && units[toBaseId].base_unit_id) {
+    toBaseId = units[toBaseId].base_unit_id;
+    toChain.push(toBaseId);
+  }
+
+  if (fromBaseId !== toBaseId) {
+    throw new Error(`Cannot convert: different base units`);
+  }
+
+  let factor = 1;
+  for (let i = 0; i < fromChain.length - 1; i++) {
+    factor *= units[fromChain[i]].conversion_factor;
+  }
+  for (let i = 0; i < toChain.length - 1; i++) {
+    factor /= units[toChain[i]].conversion_factor;
+  }
+
+  return factor;
+};
+
+// Computes what a `quantity`-bag packaging batch would need from recipe_ingredients,
+// without writing anything. Used for both the /preview endpoint and the real allocation.
+const computeBatchIngredientPlan = async (client, { product_variant_id, shop_id, quantity }) => {
+  const recipeResult = await client.query(
+    `SELECT r.id FROM recipes r
+     JOIN product_variants pv ON r.product_variant_id = pv.id
+     WHERE r.product_variant_id = $1 AND pv.product_id IN (SELECT id FROM products WHERE shop_id = $2)`,
+    [product_variant_id, shop_id]
+  );
+  if (recipeResult.rows.length === 0) {
+    return { hasRecipe: false, items: [], unitCost: 0, sufficient: true };
+  }
+  const recipeId = recipeResult.rows[0].id;
+
+  const ingredientsResult = await client.query(
+    `SELECT ri.ingredient_id, ri.quantity AS recipe_quantity, ri.unit_id AS recipe_unit_id,
+            i.name AS ingredient_name, i.stock_quantity, i.avg_price, i.unit_id AS ingredient_unit_id,
+            u.symbol AS unit_symbol
+     FROM recipe_ingredients ri
+     JOIN ingredients i ON ri.ingredient_id = i.id
+     LEFT JOIN units u ON ri.unit_id = u.id
+     WHERE ri.recipe_id = $1`,
+    [recipeId]
+  );
+
+  const items = [];
+  let unitCost = 0; // cost for ONE bag
+  let sufficient = true;
+
+  for (const row of ingredientsResult.rows) {
+    const factor = await getConversionFactor(client, row.recipe_unit_id, row.ingredient_unit_id);
+    const neededPerBag = Number(row.recipe_quantity) * factor;
+    const neededTotal = neededPerBag * quantity;
+    const costPerBag = neededPerBag * Number(row.avg_price || 0);
+    unitCost += costPerBag;
+
+    const isSufficient = Number(row.stock_quantity) >= neededTotal;
+    if (!isSufficient) sufficient = false;
+
+    items.push({
+      ingredient_id: row.ingredient_id,
+      ingredient_name: row.ingredient_name,
+      ingredient_unit_id: row.ingredient_unit_id,
+      unit_symbol: row.unit_symbol,
+      needed_per_bag: neededPerBag,
+      needed_total: neededTotal,
+      stock_quantity: Number(row.stock_quantity),
+      cost_per_bag: costPerBag,
+      sufficient: isSufficient,
+    });
+  }
+
+  return { hasRecipe: true, recipeId, items, unitCost, sufficient };
+};
+
+// Allocates inventory for a single order item: consumes packaging batches FIFO first,
+// then falls back to raw ingredients (via recipe) for any shortfall. Mutates DB state
+// (must run inside the caller's transaction) and returns the frozen cost_price for the item.
+// Throws an Error with { status: 400, insufficient } attached when stock can't cover it.
+const allocateInventoryForOrderItem = async (client, { product_variant_id, quantity, shop_id, order_id, order_code }) => {
+  let stillNeeded = quantity;
+  let bagCost = 0;
+
+  const batchesResult = await client.query(
+    `SELECT * FROM packaging_batches
+     WHERE product_variant_id = $1 AND shop_id = $2
+       AND status = 'active' AND remaining_quantity > 0
+     ORDER BY created_at ASC
+     FOR UPDATE`,
+    [product_variant_id, shop_id]
+  );
+
+  for (const batch of batchesResult.rows) {
+    if (stillNeeded <= 0) break;
+    const used = Math.min(batch.remaining_quantity, stillNeeded);
+    if (used <= 0) continue;
+
+    await client.query(
+      'UPDATE packaging_batches SET remaining_quantity = remaining_quantity - $1 WHERE id = $2',
+      [used, batch.id]
+    );
+    await client.query(
+      `INSERT INTO packaging_logs (packaging_batch_id, order_id, change_type, quantity, note, shop_id)
+       VALUES ($1, $2, 'export', $3, $4, $5)`,
+      [batch.id, order_id, used, `Xuất túi cho đơn ${order_code}`, shop_id]
+    );
+
+    bagCost += used * Number(batch.unit_cost);
+    stillNeeded -= used;
+  }
+
+  if (stillNeeded <= 0) {
+    return { cost_price: bagCost };
+  }
+
+  // Cover the shortfall from raw ingredients via the variant's recipe
+  const plan = await computeBatchIngredientPlan(client, { product_variant_id, shop_id, quantity: stillNeeded });
+
+  if (!plan.hasRecipe) {
+    // No recipe known for this variant - nothing further to deduct (matches prior behavior)
+    return { cost_price: bagCost };
+  }
+
+  if (!plan.sufficient) {
+    const err = new Error('Kho không đủ nguyên liệu để lên đơn hàng');
+    err.status = 400;
+    err.insufficient = plan.items
+      .filter((i) => !i.sufficient)
+      .map((i) => ({
+        ingredient_id: i.ingredient_id,
+        ingredient_name: i.ingredient_name,
+        needed_quantity: i.needed_total,
+        stock_quantity: i.stock_quantity,
+      }));
+    throw err;
+  }
+
+  for (const item of plan.items) {
+    if (item.needed_total <= 0) continue;
+    await client.query(
+      'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
+      [item.needed_total, item.ingredient_id, shop_id]
+    );
+    await client.query(
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
+       VALUES ($1, 'export', $2, $3, $4)`,
+      [item.ingredient_id, item.needed_total, `Trừ kho do đơn hàng ${order_code}`, shop_id]
+    );
+  }
+  // plan.unitCost is the cost of ONE bag's worth of ingredients; the plan was computed
+  // for exactly `stillNeeded` bags, so the raw-sourced cost for this shortfall is:
+  const rawCost = plan.unitCost * stillNeeded;
+
+  return { cost_price: bagCost + rawCost };
+};
+
+module.exports = {
+  getConversionFactor,
+  computeBatchIngredientPlan,
+  allocateInventoryForOrderItem,
+};

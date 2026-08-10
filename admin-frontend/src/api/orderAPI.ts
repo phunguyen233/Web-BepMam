@@ -4,6 +4,8 @@ export interface OrderItem {
   id?: number;
   order_id?: number;
   product_id: number;
+  product_variant_id?: number;
+  variant_name?: string;
   quantity: number;
   price: number;
   name?: string;
@@ -36,7 +38,7 @@ export const orderAPI = {
     const res = await axiosClient.get(`${endpoint}/${id}`);
     return res.data;
   },
-  create: async (payload: { customer_id: number | null; shipping_address: string; total_price: number; status?: string; delivery_time?: string | null; order_items: { product_id: number; quantity: number; price: number }[] }) => {
+  create: async (payload: { customer_id: number | null; shipping_address: string; total_price: number; status?: string; delivery_time?: string | null; order_items: { product_id: number; product_variant_id: number; quantity: number; price: number }[] }) => {
     const res = await axiosClient.post(endpoint, payload);
     return res.data;
   },

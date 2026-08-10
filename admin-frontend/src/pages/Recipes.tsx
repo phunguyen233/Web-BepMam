@@ -3,14 +3,14 @@ import { Card, Table, Button, Space, Modal, Form, Select, InputNumber, Typograph
 import { PlusOutlined, DeleteOutlined, ReloadOutlined, EditOutlined, SearchOutlined, ExclamationCircleOutlined, MinusOutlined } from '@ant-design/icons';
 
 // API Imports (Đảm bảo các file API này đã tồn tại theo chuẩn của nhóm)
-import { productAPI } from "../api/productAPI";
+import { productVariantAPI } from "../api/productVariantAPI";
 import { ingredientAPI, Ingredient } from "../api/ingredientAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
 import { recipeAPI } from "../api/recipeAPI";
 import { calculateIngredientCost } from "../utils/unitConversion";
 
 const { Title, Text } = Typography;
-const { Option } = Select;
+const { Option, OptGroup } = Select;
 const { confirm } = Modal;
 
 const THEME = {
@@ -25,12 +25,12 @@ const Recipes: React.FC = () => {
   const [form] = Form.useForm();
   const [totalCost, setTotalCost] = useState(0);
   const [loading, setLoading] = useState(false);
-  
+
   const [searchText, setSearchText] = useState("");
   const [editingRecipeId, setEditingRecipeId] = useState<number | null>(null);
   const [expandedRowKeys, setExpandedRowKeys] = useState<React.Key[]>([]);
 
-  const [products, setProducts] = useState<any[]>([]);
+  const [variants, setVariants] = useState<any[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [recipesList, setRecipesList] = useState<any[]>([]);
@@ -39,22 +39,22 @@ const Recipes: React.FC = () => {
   const fetchAllData = async () => {
     try {
       setLoading(true);
-      const [productsData, ingredientsData, unitsData, recipesData] = await Promise.all([
-        productAPI.getAll().catch(() => []),
+      const [variantsData, ingredientsData, unitsData, recipesData] = await Promise.all([
+        productVariantAPI.getAll().catch(() => []),
         ingredientAPI.getAll().catch(() => []),
         unitAPI.getAll().catch(() => []),
         recipeAPI.getAll().catch(() => []),
       ]);
 
-      setProducts(productsData || []);
+      setVariants(variantsData || []);
       setIngredients(ingredientsData || []);
       setUnits(unitsData || []);
       setRecipesList(recipesData || []);
-      
+
       // Fetch all recipe ingredients
       try {
         const allIngredientsRes = await Promise.all(
-          (recipesData || []).map(recipe => 
+          (recipesData || []).map(recipe =>
             recipeAPI.getIngredientsByRecipe(recipe.id).catch(() => [])
           )
         );
@@ -98,7 +98,7 @@ const Recipes: React.FC = () => {
   const handleEdit = (record: any) => {
     setEditingRecipeId(record.id);
     form.setFieldsValue({
-      product_id: record.product_id,
+      product_variant_id: record.product_variant_id,
     });
     // Load existing recipe ingredients
     const existingIngredients = recipeIngredients.filter(ri => ri.recipe_id === record.id);
@@ -120,16 +120,16 @@ const Recipes: React.FC = () => {
   };
 
   const tableData = recipesList.map(recipe => {
-    const product = products.find(p => p.id === recipe.product_id);
+    const variant = variants.find(v => v.id === recipe.product_variant_id);
     const recipeIngs = recipeIngredients.filter(ri => ri.recipe_id === recipe.id);
-    
+
     // Calculate total cost for this recipe
     let totalRecipeCost = 0;
     recipeIngs.forEach(ri => {
       const ingredient = ingredients.find(ing => ing.id === ri.ingredient_id);
       const recipeUnit = units.find(u => u.id === ri.unit_id);
       const ingredientUnit = units.find(u => u.id === ingredient?.unit_id);
-      
+
       if (ingredient && recipeUnit && ingredientUnit) {
         const cost = calculateIngredientCost(
           Number(ri.quantity),
@@ -142,30 +142,35 @@ const Recipes: React.FC = () => {
       }
     });
 
+    const productName = recipe.product_name || variant?.product_name || 'Sản phẩm không xác định';
+    const variantName = recipe.variant_name || variant?.name;
+
     return {
       ...recipe,
       key: recipe.id,
-      productName: product ? product.name : 'Sản phẩm không xác định',
+      productName,
+      variantName,
+      displayName: variantName ? `${productName} — ${variantName}` : productName,
       totalCost: totalRecipeCost,
     };
-  }).filter(item => item.productName.toLowerCase().includes(searchText.toLowerCase()));
+  }).filter(item => item.displayName.toLowerCase().includes(searchText.toLowerCase()));
 
   const columns = [
-    { 
-      title: 'Tên sản phẩm', 
-      dataIndex: 'productName', 
-      key: 'productName',
+    {
+      title: 'Sản phẩm — Biến thể',
+      dataIndex: 'displayName',
+      key: 'displayName',
       render: (text: string) => <Text strong style={{ color: '#334155' }}>{text}</Text>
     },
-    { 
-      title: 'Giá cost nguyên liệu', 
-      dataIndex: 'totalCost', 
+    {
+      title: 'Giá cost nguyên liệu',
+      dataIndex: 'totalCost',
       key: 'totalCost',
-      render: (val: number) => <Text strong>{(val || 0).toLocaleString()} đ</Text> 
+      render: (val: number) => <Text strong>{(val || 0).toLocaleString()} đ</Text>
     },
-    { 
-      title: 'Hành động', 
-      key: 'action', 
+    {
+      title: 'Hành động',
+      key: 'action',
       render: (_: any, record: any) => (
         <Space size="middle">
           <Button type="link" size="small" icon={<EditOutlined />} style={{ color: THEME.primaryGreen }} onClick={() => handleEdit(record)}>
@@ -182,13 +187,13 @@ const Recipes: React.FC = () => {
   const handleValuesChange = (_: any, allValues: any) => {
     const items = allValues.recipe_items || [];
     let currentTotal = 0;
-    
+
     items.forEach((item: any) => {
       if (item && item.ingredient_id && item.quantity && item.unit_id) {
         const selectedIngredient = ingredients.find(ing => ing.id === item.ingredient_id);
         const recipeUnit = units.find(u => u.id === item.unit_id);
         const ingredientUnit = units.find(u => u.id === selectedIngredient?.unit_id);
-        
+
         if (selectedIngredient && recipeUnit && ingredientUnit) {
           const cost = calculateIngredientCost(
             Number(item.quantity),
@@ -201,19 +206,19 @@ const Recipes: React.FC = () => {
         }
       }
     });
-    
+
     setTotalCost(currentTotal);
   };
 
   const getItemCost = (ingredientId: number, quantity: number, unitId: number): number => {
     if (!ingredientId || !quantity || !unitId) return 0;
-    
+
     const ingredient = ingredients.find(ing => ing.id === ingredientId);
     const recipeUnit = units.find(u => u.id === unitId);
     const ingredientUnit = units.find(u => u.id === ingredient?.unit_id);
-    
+
     if (!ingredient || !recipeUnit || !ingredientUnit) return 0;
-    
+
     return calculateIngredientCost(
       Number(quantity),
       recipeUnit,
@@ -226,10 +231,10 @@ const Recipes: React.FC = () => {
   const handleFinish = async (values: any) => {
     try {
       setLoading(true);
-      
+
       // Filter out empty recipe items
       const validItems = (values.recipe_items || []).filter((item: any) => item && item.ingredient_id && item.quantity && item.unit_id);
-      
+
       if (validItems.length === 0) {
         message.error('Vui lòng thêm ít nhất một nguyên liệu!');
         setLoading(false);
@@ -237,11 +242,11 @@ const Recipes: React.FC = () => {
       }
 
       let recipeId = editingRecipeId;
-      
+
       if (editingRecipeId) {
         // Update existing recipe
-        await recipeAPI.update(editingRecipeId, { product_id: values.product_id });
-        
+        await recipeAPI.update(editingRecipeId, { product_variant_id: values.product_variant_id });
+
         // Delete old ingredients
         const oldIngredients = recipeIngredients.filter(ri => ri.recipe_id === editingRecipeId);
         for (const ing of oldIngredients) {
@@ -249,7 +254,7 @@ const Recipes: React.FC = () => {
         }
       } else {
         // Create new recipe
-        const newRecipe = await recipeAPI.create({ product_id: values.product_id });
+        const newRecipe = await recipeAPI.create({ product_variant_id: values.product_variant_id });
         recipeId = newRecipe.id;
       }
 
@@ -277,19 +282,27 @@ const Recipes: React.FC = () => {
     }
   };
 
+  // Group variants by product for the Select's optGroup
+  const variantsByProduct = variants.reduce((acc: Record<string, any[]>, v) => {
+    const key = v.product_name || `Sản phẩm #${v.product_id}`;
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(v);
+    return acc;
+  }, {});
+
   return (
     <div style={{ padding: '24px', backgroundColor: THEME.bgPage, minHeight: '100vh' }}>
-      
+
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
         <div>
           <Title level={4} style={{ margin: 0, color: '#1e293b' }}>Quản lý công thức</Title>
-          <Text type="secondary">Danh sách các công thức sản phẩm và giá cost nguyên liệu thực tế</Text>
+          <Text type="secondary">Danh sách công thức theo từng biến thể sản phẩm và giá cost nguyên liệu thực tế</Text>
         </div>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={fetchAllData} loading={loading}>Tải lại</Button>
-          <Button 
-            type="primary" 
-            icon={<PlusOutlined />} 
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
             style={{ backgroundColor: THEME.primaryGreen }}
             onClick={() => {
               setEditingRecipeId(null);
@@ -307,21 +320,21 @@ const Recipes: React.FC = () => {
       </div>
 
       <Card bordered={false} style={{ borderRadius: '12px', boxShadow: THEME.shadowSubtle }}>
-        <Input 
-          placeholder="Tìm kiếm công thức..." 
-          prefix={<SearchOutlined style={{ color: '#cbd5e1' }} />} 
-          style={{ width: 300, marginBottom: '20px', borderRadius: '8px' }} 
+        <Input
+          placeholder="Tìm kiếm công thức..."
+          prefix={<SearchOutlined style={{ color: '#cbd5e1' }} />}
+          style={{ width: 300, marginBottom: '20px', borderRadius: '8px' }}
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
           allowClear
         />
-        <Table 
-          columns={columns} 
-          dataSource={tableData} 
-          rowKey="id" 
+        <Table
+          columns={columns}
+          dataSource={tableData}
+          rowKey="id"
           loading={loading}
           locale={{ emptyText: "Chưa có công thức nào" }}
-          pagination={{ 
+          pagination={{
             pageSize: 6,
             showTotal: (total, range) => {
               const currentPage = Math.ceil(range[1] / 6);
@@ -334,7 +347,7 @@ const Recipes: React.FC = () => {
             onExpandedRowsChange: (keys) => setExpandedRowKeys(Array.from(keys)),
             expandedRowRender: (record: any) => {
               const recipeIngs = recipeIngredients.filter(ri => ri.recipe_id === record.id);
-              
+
               if (recipeIngs.length === 0) {
                 return <Text type="secondary">Chưa có nguyên liệu trong công thức này</Text>;
               }
@@ -409,9 +422,9 @@ const Recipes: React.FC = () => {
         />
       </Card>
 
-      <Modal 
+      <Modal
         title={<span style={{ fontSize: '18px', fontWeight: 600 }}>{editingRecipeId ? 'Chỉnh sửa công thức' : 'Tạo công thức mới'}</span>}
-        open={isModalVisible} 
+        open={isModalVisible}
         onCancel={() => {
           setIsModalVisible(false);
           setEditingRecipeId(null);
@@ -431,21 +444,38 @@ const Recipes: React.FC = () => {
           </Button>,
         ]}
       >
-        <Form 
-          form={form} 
-          layout="vertical" 
-          onFinish={handleFinish} 
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={handleFinish}
           onValuesChange={handleValuesChange}
           style={{ marginTop: '20px' }}
         >
-          <Form.Item 
-            name="product_id" 
-            label={<Text strong>Chọn sản phẩm <span style={{color: 'red'}}>*</span></Text>} 
-            rules={[{ required: true, message: 'Vui lòng chọn sản phẩm!' }]}
+          <Form.Item
+            name="product_variant_id"
+            label={<Text strong>Chọn biến thể sản phẩm <span style={{color: 'red'}}>*</span></Text>}
+            rules={[{ required: true, message: 'Vui lòng chọn biến thể sản phẩm!' }]}
           >
-            <Select placeholder="Chọn sản phẩm để tạo công thức" size="large" showSearch optionFilterProp="children">
-              {products.map(product => (
-                <Option key={product.id} value={product.id}>{product.name}</Option>
+            <Select
+              placeholder="Chọn biến thể để tạo công thức"
+              size="large"
+              showSearch
+              filterOption={(input, option) => {
+                // Search must match the product name too (only visible as the OptGroup
+                // label, not inside each Option's own text), not just the variant label.
+                const variant = variants.find(v => v.id === option?.value);
+                const searchable = `${variant?.product_name || ''} ${variant?.name || ''} ${variant?.volume_ml || ''}`.toLowerCase();
+                return searchable.includes(input.toLowerCase());
+              }}
+            >
+              {Object.entries(variantsByProduct).map(([productName, productVariants]) => (
+                <OptGroup key={productName} label={productName}>
+                  {productVariants.map(v => (
+                    <Option key={v.id} value={v.id}>
+                      {v.name}{v.volume_ml ? ` (${v.volume_ml}ml)` : ''}
+                    </Option>
+                  ))}
+                </OptGroup>
               ))}
             </Select>
           </Form.Item>
@@ -453,7 +483,7 @@ const Recipes: React.FC = () => {
           <div style={{ marginTop: '24px', marginBottom: '12px', fontWeight: 600, fontSize: '15px' }}>
             Danh sách nguyên liệu
           </div>
-          
+
           <Row gutter={12} style={{ marginBottom: '8px', paddingBottom: '8px', borderBottom: `1px solid ${THEME.borderLight}`, color: '#64748b', fontSize: '13px', fontWeight: 500 }}>
             <Col span={7}>Nguyên liệu</Col>
             <Col span={4}>Số lượng</Col>
@@ -502,20 +532,20 @@ const Recipes: React.FC = () => {
                         </div>
                       </Col>
                       <Col span={2} style={{ textAlign: 'center' }}>
-                        <Button 
-                          type="text" 
-                          danger 
-                          icon={<DeleteOutlined style={{ fontSize: '16px' }} />} 
+                        <Button
+                          type="text"
+                          danger
+                          icon={<DeleteOutlined style={{ fontSize: '16px' }} />}
                           onClick={() => {
                             remove(name);
                             setTimeout(() => handleValuesChange({}, form.getFieldsValue()), 0);
-                          }} 
+                          }}
                         />
                       </Col>
                     </Row>
                   );
                 })}
-                
+
                 <Form.Item style={{ marginTop: '16px', marginBottom: '24px' }}>
                   <Button type="dashed" onClick={() => add()} block icon={<PlusOutlined />} style={{ color: THEME.primaryGreen, borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }}>
                     Thêm nguyên liệu khác

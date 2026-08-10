@@ -5,6 +5,8 @@ import dayjs from 'dayjs';
 import { orderAPI, Order } from "../api/orderAPI";
 import { productAPI } from "../api/productAPI";
 import { customerAPI } from "../api/customerAPI";
+import { packagingBatchAPI } from "../api/packagingBatchAPI";
+import { PackagingBatch } from "../types/Packaging";
 
 const Orders = () => {
     const [orders, setOrders] = useState<Order[]>([]);
@@ -22,8 +24,10 @@ const Orders = () => {
     const [recipientPhone, setRecipientPhone] = useState("");
     const [recipientAddress, setRecipientAddress] = useState("");
     const [deliveryTime, setDeliveryTime] = useState<string | null>(null);
-    const [orderItems, setOrderItems] = useState<Array<{ ma_san_pham: number; ten_san_pham?: string; so_luong: number; don_gia: number }>>([]);
+    const [orderItems, setOrderItems] = useState<Array<{ ma_san_pham: number; ten_san_pham?: string; ma_bien_the: number; ten_bien_the?: string; so_luong: number; don_gia: number }>>([]);
     const [selectedProduct, setSelectedProduct] = useState<number | undefined>(undefined);
+    const [selectedVariant, setSelectedVariant] = useState<number | undefined>(undefined);
+    const [packagingBatches, setPackagingBatches] = useState<PackagingBatch[]>([]);
 
     // Use enum values from your DB: 'pending','completed','cancelled'
     const statusLabels: Record<string, string> = {
@@ -65,6 +69,15 @@ const Orders = () => {
             setProducts(data);
         } catch (err) {
             console.error('Lỗi khi lấy sản phẩm', err);
+        }
+    };
+
+    const fetchPackagingBatches = async () => {
+        try {
+            const data = await packagingBatchAPI.getAll();
+            setPackagingBatches(data || []);
+        } catch (err) {
+            console.error('Lỗi khi lấy túi đóng gói', err);
         }
     };
 
@@ -310,7 +323,7 @@ const Orders = () => {
     ];
 
     const openAddModal = async () => {
-        await Promise.all([fetchCustomers(), fetchProducts()]);
+        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches()]);
         setSelectedCustomer(undefined);
         setRecipientPhone("");
         setRecipientAddress("");
@@ -340,6 +353,7 @@ const Orders = () => {
                 delivery_time: deliveryTime ? dayjs(deliveryTime).toISOString() : null,
                 order_items: orderItems.map(item => ({
                     product_id: item.ma_san_pham,
+                    product_variant_id: item.ma_bien_the,
                     quantity: item.so_luong,
                     price: item.don_gia,
                 }))
@@ -887,7 +901,8 @@ const Orders = () => {
                             columns={[
                                 {
                                     title: "Tên sản phẩm",
-                                    dataIndex: "product_name"
+                                    dataIndex: "product_name",
+                                    render: (v: string, row: any) => row.variant_name ? `${v} (${row.variant_name})` : v
                                 },
                                 {
                                     title: "Đơn giá",
@@ -965,6 +980,8 @@ const Orders = () => {
                             }}
                             placeholder="Chọn khách hàng (không bắt buộc)"
                             allowClear
+                            showSearch
+                            optionFilterProp="children"
                         >
                             {customers.map((customer) => (
                                 <Select.Option key={customer.id} value={customer.id}>
@@ -1016,7 +1033,7 @@ const Orders = () => {
                         <h4>Sản phẩm trong đơn</h4>
                         {orderItems.map((item, index) => (
                             <div key={index} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                                <span>{item.ten_san_pham}</span>
+                                <span>{item.ten_san_pham}{item.ten_bien_the ? ` (${item.ten_bien_the})` : ''}</span>
                                 <InputNumber
                                     min={1}
                                     value={item.so_luong}
@@ -1046,24 +1063,47 @@ const Orders = () => {
                                 placeholder="Chọn sản phẩm"
                                 style={{ flex: 1 }}
                                 value={selectedProduct}
-                                onChange={(value) => setSelectedProduct(value)}
+                                showSearch
+                                optionFilterProp="children"
+                                onChange={(value) => {
+                                    setSelectedProduct(value);
+                                    const product = products.find(p => p.id === value);
+                                    const variants = product?.variants || [];
+                                    setSelectedVariant(variants.length === 1 ? variants[0].id : undefined);
+                                }}
                             >
                                 {products.map((product) => (
                                     <Select.Option key={product.id} value={product.id}>
-                                        {product.name} - {product.price.toLocaleString("vi-VN")}₫
+                                        {product.name}
                                     </Select.Option>
                                 ))}
                             </Select>
-                            <Button 
-                                type="primary" 
+                            <Select
+                                placeholder="Chọn biến thể"
+                                style={{ flex: 1 }}
+                                value={selectedVariant}
+                                showSearch
+                                optionFilterProp="children"
+                                onChange={(value) => setSelectedVariant(value)}
+                                disabled={!selectedProduct}
+                            >
+                                {(products.find(p => p.id === selectedProduct)?.variants || []).map((variant: any) => (
+                                    <Select.Option key={variant.id} value={variant.id}>
+                                        {variant.name} - {Number(variant.price).toLocaleString("vi-VN")}₫
+                                    </Select.Option>
+                                ))}
+                            </Select>
+                            <Button
+                                type="primary"
                                 onClick={() => {
-                                    if (selectedProduct) {
+                                    if (selectedProduct && selectedVariant) {
                                         const product = products.find(p => p.id === selectedProduct);
-                                        if (product) {
-                                            const existingItem = orderItems.find(item => item.ma_san_pham === selectedProduct);
+                                        const variant = (product?.variants || []).find((v: any) => v.id === selectedVariant);
+                                        if (product && variant) {
+                                            const existingItem = orderItems.find(item => item.ma_bien_the === selectedVariant);
                                             if (existingItem) {
                                                 setOrderItems(orderItems.map(item =>
-                                                    item.ma_san_pham === selectedProduct
+                                                    item.ma_bien_the === selectedVariant
                                                         ? { ...item, so_luong: item.so_luong + 1 }
                                                         : item
                                                 ));
@@ -1071,18 +1111,38 @@ const Orders = () => {
                                                 setOrderItems([...orderItems, {
                                                     ma_san_pham: selectedProduct,
                                                     ten_san_pham: product.name,
+                                                    ma_bien_the: selectedVariant,
+                                                    ten_bien_the: variant.name,
                                                     so_luong: 1,
-                                                    don_gia: product.price
+                                                    don_gia: variant.price
                                                 }]);
                                             }
                                             setSelectedProduct(undefined);
+                                            setSelectedVariant(undefined);
                                         }
+                                    } else {
+                                        message.error("Vui lòng chọn sản phẩm và biến thể");
                                     }
                                 }}
                             >
                                 Thêm sản phẩm
                             </Button>
                         </div>
+
+                        {selectedVariant && (() => {
+                            const availableBags = packagingBatches
+                                .filter(b => b.product_variant_id === selectedVariant && b.status === 'active')
+                                .reduce((sum, b) => sum + b.remaining_quantity, 0);
+                            return (
+                                <div style={{ marginTop: 8, fontSize: 13 }}>
+                                    {availableBags > 0 ? (
+                                        <span style={{ color: '#16a34a' }}>📦 Còn {availableBags} túi đóng gói sẵn</span>
+                                    ) : (
+                                        <span style={{ color: '#d97706' }}>⚠ Không có túi đóng gói sẵn, sẽ lấy nguyên liệu từ kho</span>
+                                    )}
+                                </div>
+                            );
+                        })()}
                     </div>
 
                     <div style={{ textAlign: 'right', fontSize: '18px', fontWeight: 'bold', marginBottom: '16px' }}>

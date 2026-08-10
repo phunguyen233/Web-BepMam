@@ -501,7 +501,7 @@ exports.getStaffs = async (req, res, next) => {
       return res.status(400).json({ error: 'Shop ID is required' });
     }
     const result = await db.query(
-      'SELECT id, name, email, password, role, shop_id, created_at FROM users WHERE role = $1 AND shop_id = $2 ORDER BY created_at DESC',
+      'SELECT id, name, email, role, shop_id, created_at FROM users WHERE role = $1 AND shop_id = $2 ORDER BY created_at DESC',
       ['staff', shopId]
     );
     res.json(result.rows);

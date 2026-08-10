@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const ordersController = require('./orders');
 const db = require('../config/db');
 const { getIo } = require('../utils/socket');
+const { allocateInventoryForOrderItem } = require('../utils/inventoryAllocation');
 require('dotenv').config();
 
 const SEPAY_SECRET = process.env.SEPAY_SECRET;
@@ -237,9 +238,23 @@ exports.createSepayOrder = async (req, res, next) => {
       const insertedItems = [];
       if (orderItemsToInsert.length > 0) {
         for (const item of orderItemsToInsert) {
+          const productVariantId = item.product_variant_id || item.ma_bien_the;
+          if (!productVariantId) {
+            throw Object.assign(new Error('Vui lòng chọn biến thể sản phẩm cho từng món trong đơn hàng'), { status: 400 });
+          }
+          const quantity = item.quantity || item.so_luong;
+
+          const { cost_price } = await allocateInventoryForOrderItem(client, {
+            product_variant_id: productVariantId,
+            quantity,
+            shop_id,
+            order_id: newOrder.id,
+            order_code,
+          });
+
           const itemResult = await client.query(
-            'INSERT INTO order_items (order_id, product_id, quantity, price) VALUES ($1, $2, $3, $4) RETURNING *',
-            [newOrder.id, item.product_id || item.ma_san_pham, item.quantity || item.so_luong, item.price || item.don_gia]
+            'INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+            [newOrder.id, item.product_id || item.ma_san_pham, productVariantId, quantity, item.price || item.don_gia, cost_price]
           );
           insertedItems.push(itemResult.rows[0]);
         }
@@ -271,6 +286,9 @@ exports.createSepayOrder = async (req, res, next) => {
       client.release();
     }
   } catch (error) {
+    if (error.insufficient) {
+      return res.status(error.status || 400).json({ error: error.message, insufficient: error.insufficient });
+    }
     next(error);
   }
 };

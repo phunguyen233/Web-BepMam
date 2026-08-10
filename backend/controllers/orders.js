@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getIo } = require('../utils/socket');
+const { allocateInventoryForOrderItem } = require('../utils/inventoryAllocation');
 
 const getCustomerIdForUser = async (userId, shop_id) => {
   const result = await db.query(
@@ -109,9 +110,10 @@ exports.getOrderById = async (req, res, next) => {
       return res.status(404).json({ error: 'Order not found' });
     }
     const itemsResult = await db.query(
-      `SELECT oi.*, p.name AS product_name, p.image_url AS product_image
+      `SELECT oi.*, p.name AS product_name, p.image_url AS product_image, pv.name AS variant_name
        FROM order_items oi
        LEFT JOIN products p ON oi.product_id = p.id AND p.shop_id = $2
+       LEFT JOIN product_variants pv ON oi.product_variant_id = pv.id
        WHERE oi.order_id = $1`,
       [id, shop_id]
     );
@@ -158,13 +160,29 @@ exports.createOrder = async (req, res, next) => {
     const newOrder = orderResult.rows[0];
 
     // Insert order items (support both 'order_items' and 'items' field names)
+    // Each item's inventory (packaging bags first FIFO, then raw ingredients via recipe
+    // for any shortfall) is allocated right here at creation time, and its cost is frozen.
     const orderItemsToInsert = order_items || items || [];
     const insertedItems = [];
     if (orderItemsToInsert.length > 0) {
       for (const item of orderItemsToInsert) {
+        const productVariantId = item.product_variant_id || item.ma_bien_the;
+        if (!productVariantId) {
+          throw Object.assign(new Error('Vui lòng chọn biến thể sản phẩm cho từng món trong đơn hàng'), { status: 400 });
+        }
+        const quantity = item.quantity || item.so_luong;
+
+        const { cost_price } = await allocateInventoryForOrderItem(client, {
+          product_variant_id: productVariantId,
+          quantity,
+          shop_id,
+          order_id: newOrder.id,
+          order_code,
+        });
+
         const itemResult = await client.query(
-          'INSERT INTO order_items (order_id, product_id, quantity, price) VALUES ($1, $2, $3, $4) RETURNING *',
-          [newOrder.id, item.product_id || item.ma_san_pham, item.quantity || item.so_luong, item.price || item.don_gia]
+          'INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+          [newOrder.id, item.product_id || item.ma_san_pham, productVariantId, quantity, item.price || item.don_gia, cost_price]
         );
         insertedItems.push(itemResult.rows[0]);
       }
@@ -179,6 +197,9 @@ exports.createOrder = async (req, res, next) => {
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Create order error:', error);
+    if (error.insufficient) {
+      return res.status(error.status || 400).json({ error: error.message, insufficient: error.insufficient });
+    }
     next(error);
   } finally {
     client.release();
@@ -218,179 +239,48 @@ exports.deleteOrder = async (req, res, next) => {
   }
 };
 
-// Helper function to get conversion path from unit A to unit B
-const getConversionFactor = async (client, fromUnitId, toUnitId) => {
-  if (fromUnitId === toUnitId) return 1; // Same unit, no conversion needed
-
-  // Fetch both units with their base unit info
-  const unitsResult = await client.query(
-    `SELECT id, base_unit_id, conversion_factor, type
-     FROM units
-     WHERE id = $1 OR id = $2`,
-    [fromUnitId, toUnitId]
+// Reverses whatever allocateInventoryForOrderItem deducted for this order at creation time:
+// restores packaging batch remaining_quantity (via packaging_logs it wrote) and raw ingredient
+// stock_quantity (found by the exact note it wrote, since inventory_logs has no order_id column).
+const reverseInventoryForOrder = async (client, orderId, shop_id, orderCode) => {
+  const batchDeductions = await client.query(
+    `SELECT packaging_batch_id, SUM(quantity) AS total_quantity
+     FROM packaging_logs
+     WHERE order_id = $1 AND change_type = 'export'
+     GROUP BY packaging_batch_id`,
+    [orderId]
   );
-
-  const units = {};
-  for (const unit of unitsResult.rows) {
-    units[unit.id] = unit;
-  }
-
-  if (!units[fromUnitId] || !units[toUnitId]) {
-    throw new Error(`Unit not found: ${fromUnitId} or ${toUnitId}`);
-  }
-
-  // Check if units have the same type
-  if (units[fromUnitId].type !== units[toUnitId].type) {
-    throw new Error(`Incompatible units: cannot convert ${units[fromUnitId].type} to ${units[toUnitId].type}`);
-  }
-
-  // Find base unit for fromUnit
-  let fromBaseId = fromUnitId;
-  const fromChain = [fromBaseId];
-  while (units[fromBaseId] && units[fromBaseId].base_unit_id) {
-    fromBaseId = units[fromBaseId].base_unit_id;
-    fromChain.push(fromBaseId);
-  }
-
-  // Find base unit for toUnit
-  let toBaseId = toUnitId;
-  const toChain = [toBaseId];
-  while (units[toBaseId] && units[toBaseId].base_unit_id) {
-    toBaseId = units[toBaseId].base_unit_id;
-    toChain.push(toBaseId);
-  }
-
-  // They must have the same base unit
-  if (fromBaseId !== toBaseId) {
-    throw new Error(`Cannot convert: different base units`);
-  }
-
-  // Calculate conversion factor
-  // Convert from 'fromUnit' to base unit, then from base unit to 'toUnit'
-  let factor = 1;
-  
-  // Convert from fromUnit to base (multiply by conversion_factor)
-  for (let i = 0; i < fromChain.length - 1; i++) {
-    const u = units[fromChain[i]];
-    factor *= u.conversion_factor;
-  }
-
-  // Convert from base to toUnit (divide by conversion_factor)
-  for (let i = 0; i < toChain.length - 1; i++) {
-    const u = units[toChain[i]];
-    factor /= u.conversion_factor;
-  }
-
-  return factor;
-};
-
-const deductIngredientsForOrder = async (client, orderId, shop_id, orderCode) => {
-  // Get all order items with recipe and ingredient details
-  const itemsResult = await client.query(
-    `SELECT oi.id AS order_item_id,
-            oi.quantity AS order_quantity,
-            oi.product_id,
-            ri.ingredient_id,
-            ri.quantity AS recipe_quantity,
-            ri.unit_id AS recipe_unit_id,
-            i.name AS ingredient_name,
-            i.stock_quantity,
-            i.unit_id AS ingredient_unit_id
-     FROM order_items oi
-     JOIN products p ON oi.product_id = p.id AND p.shop_id = $2
-     JOIN recipes r ON r.product_id = p.id
-     JOIN recipe_ingredients ri ON ri.recipe_id = r.id
-     JOIN ingredients i ON ri.ingredient_id = i.id AND i.shop_id = $2
-     WHERE oi.order_id = $1`,
-    [orderId, shop_id]
-  );
-
-  // Group by ingredient to get total needed
-  const ingredientMap = {};
-  for (const row of itemsResult.rows) {
-    const ingredientId = row.ingredient_id;
-    if (!ingredientMap[ingredientId]) {
-      ingredientMap[ingredientId] = {
-        ingredient_id: ingredientId,
-        ingredient_name: row.ingredient_name,
-        stock_quantity: Number(row.stock_quantity),
-        ingredient_unit_id: row.ingredient_unit_id,
-        items: [],
-      };
-    }
-    ingredientMap[ingredientId].items.push(row);
-  }
-
-  // Calculate needed quantity for each ingredient with unit conversion
-  const insufficient = [];
-  const deductions = []; // Array to store deductions to apply
-
-  for (const ingredientId in ingredientMap) {
-    const ing = ingredientMap[ingredientId];
-    let totalNeeded = 0;
-
-    // Calculate total needed quantity (converting recipe unit to ingredient unit)
-    for (const item of ing.items) {
-      try {
-        const factor = await getConversionFactor(
-          client,
-          item.recipe_unit_id,
-          item.ingredient_unit_id
-        );
-        const neededForThisItem = item.order_quantity * item.recipe_quantity * factor;
-        totalNeeded += neededForThisItem;
-      } catch (error) {
-        console.error(`Unit conversion error for ingredient ${ingredientId}:`, error.message);
-        // If conversion fails, try direct comparison (assume same unit or error)
-        totalNeeded += item.order_quantity * item.recipe_quantity;
-      }
-    }
-
-    // Check if sufficient
-    if (ing.stock_quantity < totalNeeded) {
-      insufficient.push({
-        ingredient_id: ingredientId,
-        ingredient_name: ing.ingredient_name,
-        needed_quantity: totalNeeded,
-        stock_quantity: ing.stock_quantity,
-      });
-    } else {
-      deductions.push({
-        ingredient_id: ingredientId,
-        ingredient_name: ing.ingredient_name,
-        quantity_to_deduct: totalNeeded,
-      });
-    }
-  }
-
-  if (insufficient.length > 0) {
-    return { insufficient };
-  }
-
-  // Apply deductions
-  for (const deduction of deductions) {
-    const quantityToDeduct = deduction.quantity_to_deduct;
-    if (quantityToDeduct <= 0) continue;
-
+  for (const row of batchDeductions.rows) {
     await client.query(
-      'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
-      [quantityToDeduct, deduction.ingredient_id, shop_id]
+      'UPDATE packaging_batches SET remaining_quantity = remaining_quantity + $1 WHERE id = $2',
+      [row.total_quantity, row.packaging_batch_id]
     );
+    await client.query(
+      `INSERT INTO packaging_logs (packaging_batch_id, order_id, change_type, quantity, note, shop_id)
+       VALUES ($1, $2, 'return', $3, $4, $5)`,
+      [row.packaging_batch_id, orderId, row.total_quantity, `Hoàn túi do hủy đơn ${orderCode}`, shop_id]
+    );
+  }
 
+  const ingredientNote = `Trừ kho do đơn hàng ${orderCode}`;
+  const rawDeductions = await client.query(
+    `SELECT ingredient_id, SUM(quantity) AS total_quantity
+     FROM inventory_logs
+     WHERE shop_id = $1 AND change_type = 'export' AND note = $2
+     GROUP BY ingredient_id`,
+    [shop_id, ingredientNote]
+  );
+  for (const row of rawDeductions.rows) {
+    await client.query(
+      'UPDATE ingredients SET stock_quantity = stock_quantity + $1 WHERE id = $2 AND shop_id = $3',
+      [row.total_quantity, row.ingredient_id, shop_id]
+    );
     await client.query(
       `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [
-        deduction.ingredient_id,
-        'export',
-        quantityToDeduct,
-        `Trừ kho do hoàn thành đơn hàng ${orderCode}`,
-        shop_id,
-      ]
+       VALUES ($1, 'adjust', $2, $3, $4)`,
+      [row.ingredient_id, row.total_quantity, `Hoàn kho do hủy đơn ${orderCode}`, shop_id]
     );
   }
-
-  return { insufficient: [] };
 };
 
 exports.updateOrderStatus = async (req, res, next) => {
@@ -424,18 +314,21 @@ exports.updateOrderStatus = async (req, res, next) => {
       return res.status(400).json({ message: `Không được phép chuyển trạng thái từ "${currentStatus}" sang "${trang_thai}"` });
     }
 
-    if (trang_thai === 'completed') {
+    // Inventory was already deducted (packaging bags / raw ingredients) when the order was
+    // created, so 'completed' only recognizes revenue; 'cancelled' reverses that deduction.
+    if (trang_thai === 'completed' || trang_thai === 'cancelled') {
       const client = await db.pool.connect();
       try {
         await client.query('BEGIN');
 
-        const { insufficient } = await deductIngredientsForOrder(client, id, shop_id, orderCode);
-        if (insufficient.length > 0) {
-          await client.query('ROLLBACK');
-          return res.status(400).json({
-            message: 'Kho không đủ nguyên liệu để hoàn thành đơn hàng',
-            insufficient,
-          });
+        if (trang_thai === 'completed') {
+          const orderRow = await client.query('SELECT customer_id, total_price FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
+          const { customer_id, total_price } = orderRow.rows[0];
+          if (customer_id) {
+            await client.query('UPDATE customers SET total_spent = total_spent + $1 WHERE id = $2', [total_price, customer_id]);
+          }
+        } else {
+          await reverseInventoryForOrder(client, id, shop_id, orderCode);
         }
 
         const result = await client.query(
@@ -469,13 +362,12 @@ exports.processOrder = async (req, res, next) => {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
 
-    const orderCheck = await db.query('SELECT status, order_code FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
+    const orderCheck = await db.query('SELECT status, order_code, customer_id, total_price FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
     if (orderCheck.rows.length === 0) {
       return res.status(404).json({ error: 'Order not found' });
     }
 
-    const currentStatus = orderCheck.rows[0].status;
-    const orderCode = orderCheck.rows[0].order_code || id;
+    const { status: currentStatus, customer_id, total_price } = orderCheck.rows[0];
     if (currentStatus === 'cancelled' || currentStatus === 'completed') {
       return res.status(400).json({ message: 'Đơn hàng ở trạng thái này không được xử lý thêm.' });
     }
@@ -484,13 +376,9 @@ exports.processOrder = async (req, res, next) => {
     try {
       await client.query('BEGIN');
 
-      const { insufficient } = await deductIngredientsForOrder(client, id, shop_id, orderCode);
-      if (insufficient.length > 0) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({
-          message: 'Kho không đủ nguyên liệu để hoàn thành đơn hàng',
-          insufficient,
-        });
+      // Inventory was already deducted at order creation - just recognize revenue and complete.
+      if (customer_id) {
+        await client.query('UPDATE customers SET total_spent = total_spent + $1 WHERE id = $2', [total_price, customer_id]);
       }
 
       const result = await client.query(

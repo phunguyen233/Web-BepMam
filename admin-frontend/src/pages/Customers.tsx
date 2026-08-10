@@ -1,10 +1,18 @@
 import React, { useEffect, useState } from "react";
-import { Table, Button, Modal, Form, Input, Space, message } from "antd";
-import { EditOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Table, Button, Modal, Form, Input, Space, message, Tag } from "antd";
+import { EditOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, HistoryOutlined } from "@ant-design/icons";
 import { customerAPI, Customer } from "../api/customerAPI";
+import { orderAPI, Order } from "../api/orderAPI";
+
+const STATUS_LABELS: Record<string, { text: string; color: string }> = {
+  pending: { text: "Đang chờ", color: "gold" },
+  completed: { text: "Hoàn thành", color: "green" },
+  cancelled: { text: "Đã hủy", color: "red" },
+};
 
 const Customers: React.FC = () => {
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -14,13 +22,18 @@ const Customers: React.FC = () => {
     phone: "",
     address: "",
   });
+  const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
 
   // Lấy danh sách khách hàng
   const fetchCustomers = async () => {
     try {
       setLoading(true);
-      const data = await customerAPI.getAll();
-      setCustomers(data);
+      const [customersData, ordersData] = await Promise.all([
+        customerAPI.getAll(),
+        orderAPI.getAll().catch(() => []),
+      ]);
+      setCustomers(customersData);
+      setOrders(ordersData || []);
     } catch (error) {
       console.error("Lỗi khi lấy khách hàng:", error);
       alert("Lỗi khi lấy danh sách khách hàng!");
@@ -156,10 +169,26 @@ const Customers: React.FC = () => {
       key: "address",
     },
     {
+      title: "Đã chi tiêu",
+      dataIndex: "total_spent",
+      key: "total_spent",
+      render: (value: number) => (
+        <span style={{ fontWeight: 600, color: '#16a34a' }}>{(value || 0).toLocaleString('vi-VN')}đ</span>
+      ),
+      sorter: (a: Customer, b: Customer) => (a.total_spent || 0) - (b.total_spent || 0),
+    },
+    {
       title: "Hành động",
       key: "action",
       render: (_: any, record: Customer) => (
         <Space size="middle">
+          <Button
+            type="link"
+            icon={<HistoryOutlined />}
+            onClick={() => setHistoryCustomer(record)}
+          >
+            Đơn hàng
+          </Button>
           <Button
             type="link"
             icon={<EditOutlined />}
@@ -187,6 +216,10 @@ const Customers: React.FC = () => {
       ),
     },
   ];
+
+  const customerOrders = historyCustomer
+    ? orders.filter(o => o.customer_id === historyCustomer.id).sort((a, b) => new Date(b.created_at || '').getTime() - new Date(a.created_at || '').getTime())
+    : [];
 
   return (
     <div>
@@ -265,6 +298,45 @@ const Customers: React.FC = () => {
             </Button>
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={`Lịch sử đơn hàng - ${historyCustomer?.name || ''}`}
+        open={!!historyCustomer}
+        onCancel={() => setHistoryCustomer(null)}
+        footer={null}
+        width={700}
+      >
+        <Table
+          dataSource={customerOrders}
+          rowKey="id"
+          pagination={{ pageSize: 5 }}
+          locale={{ emptyText: "Khách hàng chưa có đơn hàng nào" }}
+          columns={[
+            { title: "Mã đơn", dataIndex: "order_code", key: "order_code", render: (v: string, r: Order) => v || `#${r.id}` },
+            {
+              title: "Ngày đặt",
+              dataIndex: "created_at",
+              key: "created_at",
+              render: (date: string) => date ? new Date(date).toLocaleString('vi-VN') : '—',
+            },
+            {
+              title: "Tổng tiền",
+              dataIndex: "total_price",
+              key: "total_price",
+              render: (v: number) => `${(v || 0).toLocaleString('vi-VN')}đ`,
+            },
+            {
+              title: "Trạng thái",
+              dataIndex: "status",
+              key: "status",
+              render: (status: string) => {
+                const cfg = STATUS_LABELS[status || ''] || { text: status, color: 'default' };
+                return <Tag color={cfg.color}>{cfg.text}</Tag>;
+              },
+            },
+          ]}
+        />
       </Modal>
     </div>
   );

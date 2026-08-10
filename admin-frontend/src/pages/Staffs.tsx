@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Card, Table, Modal, Form, Input, Space, message, Popconfirm, Typography } from 'antd';
-import { PlusOutlined, DeleteOutlined, UserAddOutlined } from '@ant-design/icons';
+import { Button, Card, Table, Modal, Form, Input, Select, Space, message, Popconfirm, Typography, Tag } from 'antd';
+import { PlusOutlined, DeleteOutlined, UserAddOutlined, EditOutlined } from '@ant-design/icons';
 import { staffAPI } from '../api/staffAPI';
 
 const { Title } = Typography;
+
+const ROLE_LABELS: Record<string, { text: string; color: string }> = {
+  staff: { text: 'Nhân viên', color: 'blue' },
+  customer: { text: 'Khách hàng', color: 'default' },
+};
 
 const Staffs: React.FC = () => {
   const [staffs, setStaffs] = useState<any[]>([]);
@@ -11,7 +16,10 @@ const Staffs: React.FC = () => {
   const [modalVisible, setModalVisible] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [form] = Form.useForm();
-  const [showPasswords, setShowPasswords] = useState<Set<number>>(new Set());
+  const [editingStaff, setEditingStaff] = useState<any | null>(null);
+  const [editForm] = Form.useForm();
+  const [editModalVisible, setEditModalVisible] = useState<boolean>(false);
+  const [editSubmitting, setEditSubmitting] = useState<boolean>(false);
 
   const fetchStaffs = async () => {
     try {
@@ -65,16 +73,28 @@ const Staffs: React.FC = () => {
     }
   };
 
-  const togglePasswordVisibility = (id: number) => {
-    const newSet = new Set(showPasswords);
-    if (newSet.has(id)) {
-      newSet.delete(id);
-    } else {
-      newSet.add(id);
-    }
-    setShowPasswords(newSet);
+  const handleEditClick = (record: any) => {
+    setEditingStaff(record);
+    editForm.setFieldsValue({ name: record.name, email: record.email, role: record.role });
+    setEditModalVisible(true);
   };
 
+  const handleUpdateStaff = async (values: any) => {
+    if (!editingStaff) return;
+    try {
+      setEditSubmitting(true);
+      await staffAPI.updateStaff(editingStaff.id, values);
+      message.success('Đã cập nhật tài khoản');
+      setEditModalVisible(false);
+      setEditingStaff(null);
+      fetchStaffs();
+    } catch (error: any) {
+      console.error(error);
+      message.error(error?.response?.data?.error || 'Cập nhật thất bại');
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
 
   const columns = [
     {
@@ -88,35 +108,36 @@ const Staffs: React.FC = () => {
       key: 'email',
     },
     {
-      title: 'Mật khẩu',
-      dataIndex: 'password',
-      key: 'password',
-      render: (value: string, record: any) => (
-        <Space size="small">
-          <span>{showPasswords.has(record.id) ? value : '••••••••'}</span>
-          <Button
-            type="text"
-            size="small"
-            onClick={() => togglePasswordVisibility(record.id)}
-          >
-            {showPasswords.has(record.id) ? 'Ẩn' : 'Xem'}
-          </Button>
-        </Space>
-      ),
+      title: 'Vai trò',
+      dataIndex: 'role',
+      key: 'role',
+      render: (role: string) => {
+        const cfg = ROLE_LABELS[role] || { text: role, color: 'default' };
+        return <Tag color={cfg.color}>{cfg.text}</Tag>;
+      },
+    },
+    {
+      title: 'Ngày tạo',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      render: (date: string) => date ? new Date(date).toLocaleDateString('vi-VN') : '—',
     },
     {
       title: 'Hành động',
       key: 'action',
       align: 'center' as const,
       render: (_: any, record: any) => (
-        <Popconfirm
-          title="Bạn có chắc muốn xóa tài khoản này?"
-          onConfirm={() => handleDeleteStaff(record.id)}
-          okText="Xóa"
-          cancelText="Hủy"
-        >
-          <Button danger type="text" icon={<DeleteOutlined />} />
-        </Popconfirm>
+        <Space size="small">
+          <Button type="text" icon={<EditOutlined />} onClick={() => handleEditClick(record)} />
+          <Popconfirm
+            title="Bạn có chắc muốn xóa tài khoản này?"
+            onConfirm={() => handleDeleteStaff(record.id)}
+            okText="Xóa"
+            cancelText="Hủy"
+          >
+            <Button danger type="text" icon={<DeleteOutlined />} />
+          </Popconfirm>
+        </Space>
       ),
     },
   ];
@@ -176,6 +197,48 @@ const Staffs: React.FC = () => {
               <Button onClick={() => setModalVisible(false)}>Hủy</Button>
               <Button type="primary" htmlType="submit" loading={submitting} icon={<UserAddOutlined />}>
                 Tạo nhân viên
+              </Button>
+            </Space>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Sửa tài khoản nhân viên"
+        open={editModalVisible}
+        onCancel={() => { setEditModalVisible(false); setEditingStaff(null); }}
+        footer={null}
+        destroyOnClose
+      >
+        <Form layout="vertical" form={editForm} onFinish={handleUpdateStaff}>
+          <Form.Item
+            label="Họ và tên"
+            name="name"
+            rules={[{ required: true, message: 'Vui lòng nhập họ và tên' }]}
+          >
+            <Input placeholder="Nhập họ tên" />
+          </Form.Item>
+          <Form.Item
+            label="Email"
+            name="email"
+            rules={[
+              { required: true, message: 'Vui lòng nhập email' },
+              { type: 'email', message: 'Email không hợp lệ' },
+            ]}
+          >
+            <Input placeholder="Nhập email" />
+          </Form.Item>
+          <Form.Item label="Vai trò" name="role">
+            <Select>
+              <Select.Option value="staff">Nhân viên</Select.Option>
+              <Select.Option value="customer">Khách hàng</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item>
+            <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button onClick={() => { setEditModalVisible(false); setEditingStaff(null); }}>Hủy</Button>
+              <Button type="primary" htmlType="submit" loading={editSubmitting}>
+                Lưu thay đổi
               </Button>
             </Space>
           </Form.Item>

@@ -601,14 +601,16 @@ const getRecipesReport = async (shop_id, type, filters) => {
       const query = `
         SELECT
           p.name AS product_name,
+          pv.name AS variant_name,
           COALESCE(string_agg(DISTINCT i.name, ', '), '') AS ingredients
         FROM recipes r
-        JOIN products p ON r.product_id = p.id
+        JOIN product_variants pv ON r.product_variant_id = pv.id
+        JOIN products p ON pv.product_id = p.id
         LEFT JOIN recipe_ingredients ri ON ri.recipe_id = r.id
         LEFT JOIN ingredients i ON ri.ingredient_id = i.id
         WHERE p.shop_id = $1
-        GROUP BY p.name
-        ORDER BY p.name`;
+        GROUP BY p.name, pv.name, pv.id
+        ORDER BY p.name, pv.name`;
       const result = await db.query(query, [shop_id]);
       return result.rows;
     }
@@ -617,6 +619,7 @@ const getRecipesReport = async (shop_id, type, filters) => {
       const query = `
         SELECT
           p.name AS product_name,
+          pv.name AS variant_name,
           i.name AS ingredients,
           ri.quantity,
           u.symbol AS unit,
@@ -624,11 +627,12 @@ const getRecipesReport = async (shop_id, type, filters) => {
           COALESCE(ri.quantity * COALESCE(i.avg_price, 0), 0)::numeric AS ingredient_cost
         FROM recipe_ingredients ri
         JOIN recipes r ON ri.recipe_id = r.id
-        JOIN products p ON r.product_id = p.id
+        JOIN product_variants pv ON r.product_variant_id = pv.id
+        JOIN products p ON pv.product_id = p.id
         LEFT JOIN ingredients i ON ri.ingredient_id = i.id
         LEFT JOIN units u ON ri.unit_id = u.id
         WHERE p.shop_id = $1
-        ORDER BY p.name, i.name`;
+        ORDER BY p.name, pv.name, i.name`;
       const result = await db.query(query, [shop_id]);
       return result.rows;
     }

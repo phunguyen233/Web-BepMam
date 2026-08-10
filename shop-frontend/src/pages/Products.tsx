@@ -8,6 +8,8 @@ import { resolveImageUrl } from "../api/imageHelper";
 import productsAPI from "../api/productsAPI";
 import categoriesAPI from "../api/categoriesAPI";
 import { API_KEY } from "../api/shopApiClient";
+import CartProduct from "../components/cartProduct";
+import { addToCart, pickDefaultVariant } from "../utils/cart";
 
 type ProductsProps = {
   onLogout?: () => void;
@@ -25,6 +27,7 @@ export default function Products({ onLogout }: ProductsProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<string>("newest");
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
 
   useEffect(() => {
     if (!API_KEY) {
@@ -44,6 +47,7 @@ export default function Products({ onLogout }: ProductsProps) {
           hien_thi: row.is_active,
           category_id: row.category_id,
           created_at: row.created_at,
+          variants: row.variants || [],
         }));
         setProducts(mapped);
       })
@@ -67,6 +71,18 @@ export default function Products({ onLogout }: ProductsProps) {
     return diffDays <= 7;
   };
 
+  const notifyAdded = () => {
+    toast.success(
+      <div>
+        <div className="font-bold text-gray-800 text-base mb-1">Thành công</div>
+        <div className="text-gray-600 text-sm">Sản phẩm được thêm thành công vào giỏ hàng</div>
+      </div>,
+      {
+        className: '!border-l-4 !border-green-500 !rounded-none !rounded-r-md',
+      }
+    );
+  };
+
   const handleAddToCart = (product: Product) => {
     try {
       // Prevent adding if product is hidden (admin can hide)
@@ -74,26 +90,13 @@ export default function Products({ onLogout }: ProductsProps) {
         toast.error('Sản phẩm hiện không có sẵn để đặt (đang ẩn).');
         return;
       }
-      const raw = localStorage.getItem("cart");
-      const cart: Array<any> = raw ? JSON.parse(raw) : [];
-      const existing = cart.find((c) => c.id === product.id);
-      if (existing) {
-        const nextQty = (existing.quantity || 1) + 1;
-        existing.quantity = nextQty;
-      } else {
-        cart.push({ ...product, quantity: 1 });
+      // Products with more than one variant (size/volume) need the picker in the quick-view modal
+      if ((product.variants?.length || 0) > 1) {
+        setQuickViewProduct(product);
+        return;
       }
-      localStorage.setItem("cart", JSON.stringify(cart));
-      try { window.dispatchEvent(new Event('cartChange')); } catch {}
-      toast.success(
-        <div>
-          <div className="font-bold text-gray-800 text-base mb-1">Thành công</div>
-          <div className="text-gray-600 text-sm">Sản phẩm được thêm thành công vào giỏ hàng</div>
-        </div>,
-        {
-          className: '!border-l-4 !border-green-500 !rounded-none !rounded-r-md',
-        }
-      );
+      addToCart(product, pickDefaultVariant(product));
+      notifyAdded();
     } catch (err) {
       console.error("Lỗi khi thêm vào giỏ hàng:", err);
     }
@@ -333,6 +336,13 @@ export default function Products({ onLogout }: ProductsProps) {
         </div>
       </div>
     </div>
+    {quickViewProduct && (
+      <CartProduct
+        product={quickViewProduct}
+        onClose={() => setQuickViewProduct(null)}
+        onAddToCart={() => notifyAdded()}
+      />
+    )}
     </>
   );
 }

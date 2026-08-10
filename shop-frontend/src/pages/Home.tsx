@@ -8,6 +8,7 @@ import CartProduct from "../components/cartProduct";
 import productsAPI from "../api/productsAPI";
 import { API_KEY } from "../api/shopApiClient";
 import { resolveImageUrl } from "../api/imageHelper";
+import { addToCart, pickDefaultVariant } from "../utils/cart";
 
 export default function Home() {
   const images = [
@@ -45,6 +46,7 @@ export default function Home() {
         mo_ta: row.description,
         hien_thi: row.is_active,
         created_at: row.created_at,
+        variants: row.variants || [],
       }));
       console.log("Mapped products:", mapped);
       setProducts(mapped);
@@ -75,33 +77,27 @@ export default function Home() {
     setIndex(i);
   };
 
+  const notifyAdded = () => {
+    toast.success(
+      <div>
+        <div className="font-bold text-gray-800 text-base mb-1">Thành công</div>
+        <div className="text-gray-600 text-sm">Sản phẩm được thêm thành công vào giỏ hàng</div>
+      </div>,
+      {
+        className: '!border-l-4 !border-green-500 !rounded-none !rounded-r-md',
+      }
+    );
+  };
+
+  // Quick-add button (no size picker here) - falls back to the product's first variant
   const handleAddToCart = (product: Product) => {
     try {
       if (!product.hien_thi) {
         toast.error('Sản phẩm hiện không có sẵn để đặt (đang ẩn).');
         return;
       }
-      const raw = localStorage.getItem("cart");
-      const cart: Array<any> = raw ? JSON.parse(raw) : [];
-      const existing = cart.find((c) => c.id === product.id);
-      if (existing) {
-        const nextQty = (existing.quantity || 1) + 1;
-        existing.quantity = nextQty;
-      } else {
-        cart.push({ ...product, quantity: 1 });
-      }
-      localStorage.setItem("cart", JSON.stringify(cart));
-      // notify other parts of the app (same-tab) that cart changed
-      try { window.dispatchEvent(new Event('cartChange')); } catch {}
-      toast.success(
-        <div>
-          <div className="font-bold text-gray-800 text-base mb-1">Thành công</div>
-          <div className="text-gray-600 text-sm">Sản phẩm được thêm thành công vào giỏ hàng</div>
-        </div>,
-        {
-          className: '!border-l-4 !border-green-500 !rounded-none !rounded-r-md',
-        }
-      );
+      addToCart(product, pickDefaultVariant(product));
+      notifyAdded();
     } catch (err) {
       console.error("Lỗi khi thêm vào giỏ hàng:", err);
     }
@@ -351,7 +347,7 @@ export default function Home() {
         <CartProduct
           product={selectedProduct as Product}
           onClose={() => setSelectedProduct(null)}
-          onAddToCart={(prod) => handleAddToCart(prod)}
+          onAddToCart={() => notifyAdded()}
         />
       )}
     </div>

@@ -27,11 +27,13 @@ export const ordersAPI = {
     delivery_time?: string | null;
     items?: Array<{
       product_id: number;
+      product_variant_id: number;
       quantity: number;
       price: number;
     }>;
     order_items?: Array<{
       product_id: number;
+      product_variant_id: number;
       quantity: number;
       price: number;
     }>;

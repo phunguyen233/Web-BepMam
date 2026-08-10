@@ -8,13 +8,15 @@ export interface RecipeIngredient {
   quantity: number;
   unit_id: number;
   unit_symbol?: string;
-  product_id?: number;
+  product_variant_id?: number;
 }
 
 export interface Recipe {
   id: number;
-  product_id: number;
+  product_variant_id: number;
   product_name?: string;
+  variant_name?: string;
+  volume_ml?: number | null;
   created_at?: string;
 }
 
@@ -24,7 +26,7 @@ export const recipeAPI = {
     const res = await axios.get(`/recipes/`);
     return res.data;
   },
-  create: async (payload: { product_id: number }): Promise<Recipe> => {
+  create: async (payload: { product_variant_id: number }): Promise<Recipe> => {
     const res = await axios.post(`/recipes/`, payload);
     return res.data;
   },
@@ -32,7 +34,7 @@ export const recipeAPI = {
     const res = await axios.get(`/recipes/${id}`);
     return res.data;
   },
-  update: async (id: number, payload: { product_id: number }): Promise<Recipe> => {
+  update: async (id: number, payload: { product_variant_id: number }): Promise<Recipe> => {
     const res = await axios.put(`/recipes/${id}`, payload);
     return res.data;
   },

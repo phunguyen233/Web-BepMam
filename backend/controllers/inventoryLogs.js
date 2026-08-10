@@ -41,18 +41,34 @@ exports.createInventoryLog = async (req, res, next) => {
   try {
     const { ingredient_id, change_type, quantity, note } = req.body;
     const shop_id = req.user.shop_id;
-    
+
+    if (!['import', 'export', 'adjust'].includes(change_type)) {
+      return res.status(400).json({ error: 'change_type phải là import, export hoặc adjust' });
+    }
+    if (quantity === undefined || quantity === null || Number.isNaN(Number(quantity))) {
+      return res.status(400).json({ error: 'Số lượng không hợp lệ' });
+    }
+
     // Verify ingredient belongs to this shop
     const ingredientCheck = await db.query('SELECT id FROM ingredients WHERE id = $1 AND shop_id = $2', [ingredient_id, shop_id]);
     if (ingredientCheck.rows.length === 0) {
       return res.status(400).json({ error: 'Ingredient not found or does not belong to your shop' });
     }
-    
+
     const result = await db.query(
       `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
       [ingredient_id, change_type, quantity, note, shop_id]
     );
+
+    // Every logged movement represents a real stock change: import/adjust add to stock,
+    // export subtracts. 'adjust' quantity may be signed (+/-) to correct either direction.
+    const stockDelta = change_type === 'export' ? -Math.abs(quantity) : Number(quantity);
+    await db.query(
+      'UPDATE ingredients SET stock_quantity = stock_quantity + $1 WHERE id = $2 AND shop_id = $3',
+      [stockDelta, ingredient_id, shop_id]
+    );
+
     res.status(201).json(result.rows[0]);
   } catch (error) {
     next(error);

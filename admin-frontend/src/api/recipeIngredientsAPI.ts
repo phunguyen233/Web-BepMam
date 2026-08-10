@@ -8,7 +8,7 @@ export interface RecipeIngredient {
   quantity: number;
   unit_id: number;
   unit_symbol?: string;
-  product_id?: number;
+  product_variant_id?: number;
 }
 
 export const recipeIngredientsAPI = {

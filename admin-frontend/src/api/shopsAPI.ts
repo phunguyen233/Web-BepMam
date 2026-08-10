@@ -1,6 +1,6 @@
 import axiosClient from "./axiosClient";
 
-const endpoint = "/shops";
+const endpoint = "/shops/admin";
 
 export const shopsAPI = {
   getAllShops: async () => {

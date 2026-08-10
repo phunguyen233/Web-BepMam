@@ -753,7 +753,7 @@ function Reports() {
               <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
             </Form.Item>
             <Form.Item label="Sản phẩm" name="product">
-              <Select>
+              <Select showSearch optionFilterProp="children">
                 {productOptions.map((item) => (
                   <Option key={item.value} value={item.value}>{item.label}</Option>
                 ))}

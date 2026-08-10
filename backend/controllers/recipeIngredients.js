@@ -3,11 +3,11 @@ const db = require('../config/db');
 exports.getAllRecipeIngredients = async (req, res, next) => {
   try {
     const { recipe_id } = req.query;
-    
+
     if (recipe_id) {
       // Filter by recipe_id if provided
       const result = await db.query(
-        `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol, r.product_id
+        `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol, r.product_variant_id
          FROM recipe_ingredients ri
          LEFT JOIN ingredients i ON ri.ingredient_id = i.id
          LEFT JOIN units u ON ri.unit_id = u.id
@@ -20,7 +20,7 @@ exports.getAllRecipeIngredients = async (req, res, next) => {
     } else {
       // Get all recipe ingredients
       const result = await db.query(
-        `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol, r.product_id
+        `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol, r.product_variant_id
          FROM recipe_ingredients ri
          LEFT JOIN ingredients i ON ri.ingredient_id = i.id
          LEFT JOIN units u ON ri.unit_id = u.id
@@ -38,7 +38,7 @@ exports.getRecipeIngredientById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const result = await db.query(
-      `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol, r.product_id
+      `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol, r.product_variant_id
        FROM recipe_ingredients ri
        LEFT JOIN ingredients i ON ri.ingredient_id = i.id
        LEFT JOIN units u ON ri.unit_id = u.id
@@ -63,7 +63,8 @@ exports.createRecipeIngredient = async (req, res, next) => {
     // Verify recipe belongs to this shop
     const recipeCheck = await db.query(
       `SELECT r.id FROM recipes r
-       LEFT JOIN products p ON r.product_id = p.id
+       JOIN product_variants pv ON r.product_variant_id = pv.id
+       JOIN products p ON pv.product_id = p.id
        WHERE r.id = $1 AND p.shop_id = $2`,
       [recipe_id, shop_id]
     );
@@ -85,7 +86,7 @@ exports.createRecipeIngredient = async (req, res, next) => {
        VALUES ($1, $2, $3, $4) RETURNING *`,
       [recipe_id, ingredient_id, quantity, unit_id]
     );
-    
+
     // Fetch with related data
     const resultWithData = await db.query(
       `SELECT ri.*, i.name AS ingredient_name, u.symbol AS unit_symbol
@@ -95,7 +96,7 @@ exports.createRecipeIngredient = async (req, res, next) => {
        WHERE ri.id = $1`,
       [result.rows[0].id]
     );
-    
+
     res.status(201).json(resultWithData.rows[0]);
   } catch (error) {
     next(error);
@@ -112,7 +113,8 @@ exports.updateRecipeIngredient = async (req, res, next) => {
     const checkOwnership = await db.query(
       `SELECT ri.id FROM recipe_ingredients ri
        LEFT JOIN recipes r ON ri.recipe_id = r.id
-       LEFT JOIN products p ON r.product_id = p.id
+       LEFT JOIN product_variants pv ON r.product_variant_id = pv.id
+       LEFT JOIN products p ON pv.product_id = p.id
        WHERE ri.id = $1 AND p.shop_id = $2`,
       [id, shop_id]
     );
@@ -155,7 +157,8 @@ exports.deleteRecipeIngredient = async (req, res, next) => {
     const checkOwnership = await db.query(
       `SELECT ri.id FROM recipe_ingredients ri
        LEFT JOIN recipes r ON ri.recipe_id = r.id
-       LEFT JOIN products p ON r.product_id = p.id
+       LEFT JOIN product_variants pv ON r.product_variant_id = pv.id
+       LEFT JOIN products p ON pv.product_id = p.id
        WHERE ri.id = $1 AND p.shop_id = $2`,
       [id, shop_id]
     );

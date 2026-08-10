@@ -36,7 +36,25 @@ exports.getAllProducts = async (req, res, next) => {
       ORDER BY p.id
     `;
     const result = await db.query(query, values);
-    res.json(result.rows);
+    const products = result.rows;
+
+    if (products.length > 0) {
+      const productIds = products.map((p) => p.id);
+      const variantsResult = await db.query(
+        'SELECT * FROM product_variants WHERE product_id = ANY($1::int[]) ORDER BY volume_ml NULLS LAST, id',
+        [productIds]
+      );
+      const variantsByProduct = {};
+      for (const variant of variantsResult.rows) {
+        if (!variantsByProduct[variant.product_id]) variantsByProduct[variant.product_id] = [];
+        variantsByProduct[variant.product_id].push(variant);
+      }
+      for (const product of products) {
+        product.variants = variantsByProduct[product.id] || [];
+      }
+    }
+
+    res.json(products);
   } catch (error) {
     next(error);
   }
@@ -60,30 +78,39 @@ exports.getProductById = async (req, res, next) => {
     
     const product = result.rows[0];
 
-    // Fetch ingredients from recipe
+    // Fetch variants, each with its own recipe ingredients
     try {
-      const ingredientsQuery = `
-        SELECT i.name AS ingredient_name, ri.quantity, u.symbol AS unit_symbol
-        FROM recipes r
-        JOIN recipe_ingredients ri ON r.id = ri.recipe_id
-        JOIN ingredients i ON ri.ingredient_id = i.id
-        LEFT JOIN units u ON ri.unit_id = u.id
-        WHERE r.product_id = $1 AND p.shop_id = $2
-      `;
-      // We don't need p.shop_id since we already check product.id. Let's use standard query:
-      const safeIngredientsQuery = `
-        SELECT i.name AS ingredient_name, ri.quantity, u.symbol AS unit_symbol
-        FROM recipes r
-        JOIN recipe_ingredients ri ON r.id = ri.recipe_id
-        JOIN ingredients i ON ri.ingredient_id = i.id
-        LEFT JOIN units u ON ri.unit_id = u.id
-        WHERE r.product_id = $1
-      `;
-      const ingredientsResult = await db.query(safeIngredientsQuery, [id]);
-      product.ingredients = ingredientsResult.rows;
+      const variantsResult = await db.query(
+        'SELECT * FROM product_variants WHERE product_id = $1 ORDER BY volume_ml NULLS LAST, id',
+        [id]
+      );
+      const variants = variantsResult.rows;
+
+      if (variants.length > 0) {
+        const variantIds = variants.map((v) => v.id);
+        const ingredientsResult = await db.query(
+          `SELECT r.product_variant_id, i.name AS ingredient_name, ri.quantity, u.symbol AS unit_symbol
+           FROM recipes r
+           JOIN recipe_ingredients ri ON r.id = ri.recipe_id
+           JOIN ingredients i ON ri.ingredient_id = i.id
+           LEFT JOIN units u ON ri.unit_id = u.id
+           WHERE r.product_variant_id = ANY($1::int[])`,
+          [variantIds]
+        );
+        const ingredientsByVariant = {};
+        for (const row of ingredientsResult.rows) {
+          if (!ingredientsByVariant[row.product_variant_id]) ingredientsByVariant[row.product_variant_id] = [];
+          ingredientsByVariant[row.product_variant_id].push(row);
+        }
+        for (const variant of variants) {
+          variant.ingredients = ingredientsByVariant[variant.id] || [];
+        }
+      }
+
+      product.variants = variants;
     } catch (err) {
-      console.error("Error fetching product ingredients:", err);
-      product.ingredients = [];
+      console.error("Error fetching product variants:", err);
+      product.variants = [];
     }
 
     res.json(product);
@@ -114,7 +141,17 @@ exports.createProduct = async (req, res, next) => {
        RETURNING *`,
       [name, price, cost_price || 0, description, image_url, category_id, shop_id, is_active !== false, product_code]
     );
-    res.status(201).json(result.rows[0]);
+    const product = result.rows[0];
+
+    // Every product needs at least one sellable variant
+    const variantResult = await db.query(
+      `INSERT INTO product_variants (product_id, name, price, cost_price)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [product.id, 'Mặc định', product.price, product.cost_price]
+    );
+    product.variants = [variantResult.rows[0]];
+
+    res.status(201).json(product);
   } catch (error) {
     next(error);
   }
@@ -153,10 +190,19 @@ exports.createProductWithImage = async (req, res, next) => {
        RETURNING *`,
       [name, price, cost_price || 0, description, imageUrl, category_id, shop_id, is_active !== false, product_code]
     );
+    const product = result.rows[0];
+
+    // Every product needs at least one sellable variant
+    const variantResult = await db.query(
+      `INSERT INTO product_variants (product_id, name, price, cost_price)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [product.id, 'Mặc định', product.price, product.cost_price]
+    );
+    product.variants = [variantResult.rows[0]];
 
     res.status(201).json({
       message: 'Product created successfully',
-      product: result.rows[0]
+      product
     });
   } catch (error) {
     next(error);
@@ -232,6 +278,12 @@ exports.deleteProduct = async (req, res, next) => {
 
     res.json({ message: 'Product deleted successfully' });
   } catch (error) {
+    // Foreign key violation: product is referenced by existing orders and cannot be hard-deleted
+    if (error.code === '23503') {
+      return res.status(409).json({
+        error: 'Không thể xóa sản phẩm này vì đã có đơn hàng sử dụng sản phẩm. Vui lòng ẩn sản phẩm (chuyển trạng thái "Hết hàng") thay vì xóa.',
+      });
+    }
     next(error);
   }
 };

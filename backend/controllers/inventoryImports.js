@@ -57,9 +57,11 @@ exports.createInventoryImport = async (req, res, next) => {
     );
 
     // Convert imported quantity to the ingredient's stored unit before updating stock quantity
-    const ingredientResult = await db.query('SELECT unit_id, stock_quantity FROM ingredients WHERE id = $1 AND shop_id = $2', [ingredient_id, shop_id]);
+    const ingredientResult = await db.query('SELECT unit_id, stock_quantity, avg_price FROM ingredients WHERE id = $1 AND shop_id = $2', [ingredient_id, shop_id]);
     const ingredientRow = ingredientResult.rows[0];
     const ingredientUnitId = ingredientRow.unit_id;
+    const oldStock = Number(ingredientRow.stock_quantity) || 0;
+    const oldAvgPrice = Number(ingredientRow.avg_price) || 0;
 
     const unitRows = await db.query('SELECT id, base_unit_id, conversion_factor, type FROM units');
     const unitMap = {};
@@ -89,7 +91,22 @@ exports.createInventoryImport = async (req, res, next) => {
     }
 
     const convertedQuantity = (quantity * fromFactor) / toFactor;
-    await db.query('UPDATE ingredients SET stock_quantity = stock_quantity + $1 WHERE id = $2 AND shop_id = $3', [convertedQuantity, ingredient_id, shop_id]);
+    const newStock = oldStock + convertedQuantity;
+    // Weighted-average cost: blend the existing stock value with the newly imported value
+    const newAvgPrice = newStock === 0
+      ? 0
+      : ((oldStock * oldAvgPrice) + (convertedQuantity * import_price)) / newStock;
+
+    await db.query(
+      'UPDATE ingredients SET stock_quantity = $1, avg_price = $2 WHERE id = $3 AND shop_id = $4',
+      [newStock, newAvgPrice, ingredient_id, shop_id]
+    );
+
+    await db.query(
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
+       VALUES ($1, 'import', $2, $3, $4)`,
+      [ingredient_id, convertedQuantity, 'Nhập kho', shop_id]
+    );
 
     res.status(201).json(result.rows[0]);
   } catch (error) {

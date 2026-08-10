@@ -9,15 +9,17 @@ import {
   ArrowUpOutlined,
   SearchOutlined,
   BellOutlined,
-  InfoCircleOutlined
+  InfoCircleOutlined,
+  UserOutlined
 } from '@ant-design/icons';
 import { io, Socket } from 'socket.io-client';
 import dayjs from 'dayjs';
 
 // API Imports
-import { ingredientAPI } from '../api/ingredientAPI'; 
+import { ingredientAPI } from '../api/ingredientAPI';
 import { productAPI } from '../api/productAPI';
 import { orderAPI } from '../api/orderAPI';
+import { customerAPI } from '../api/customerAPI';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -69,6 +71,7 @@ const Dashboard: React.FC = () => {
   const [rawOrders, setRawOrders] = useState<any[]>([]);
   const [rawProducts, setRawProducts] = useState<any[]>([]);
   const [rawIngredients, setRawIngredients] = useState<any[]>([]);
+  const [rawCustomers, setRawCustomers] = useState<any[]>([]);
 
   const [modalVisible, setModalVisible] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -151,6 +154,9 @@ const Dashboard: React.FC = () => {
   
   const [totalRevenue, setTotalRevenue] = useState<number>(0);
   const [totalProductValue, setTotalProductValue] = useState<number>(0);
+  const [estimatedMargin, setEstimatedMargin] = useState<number>(0);
+  const [totalCustomers, setTotalCustomers] = useState<number>(0);
+  const [newCustomersThisWeek, setNewCustomersThisWeek] = useState<number>(0);
   const [realOrderData, setRealOrderData] = useState<any[]>([]);
   const [realBestSellers, setRealBestSellers] = useState<any[]>([]);
   const [salesActivities, setSalesActivities] = useState<any[]>([]);
@@ -164,14 +170,16 @@ const Dashboard: React.FC = () => {
     const fetchAllDashboardData = async () => {
       setIsFetching(true);
       try {
-        const [resIng, resProd, resOrder] = await Promise.all([
+        const [resIng, resProd, resOrder, resCust] = await Promise.all([
           ingredientAPI.getAll().catch(() => []),
           productAPI.getAll().catch(() => []),
-          orderAPI.getAll().catch(() => [])
+          orderAPI.getAll().catch(() => []),
+          customerAPI.getAll().catch(() => [])
         ]);
         setRawIngredients(Array.isArray(resIng) ? resIng : []);
         setRawProducts(Array.isArray(resProd) ? resProd : []);
         setRawOrders(Array.isArray(resOrder) ? resOrder : []);
+        setRawCustomers(Array.isArray(resCust) ? resCust : []);
       } catch (error) {
         console.error("Error fetching dashboard data:", error);
       } finally {
@@ -186,10 +194,14 @@ const Dashboard: React.FC = () => {
     if (isFetching) return;
 
     setTotalIngredients(rawIngredients.length);
-    setLowStockCount(rawIngredients.filter((item: any) => (item.stock_quantity || 0) < 250).length);
+    setLowStockCount(rawIngredients.filter((item: any) => (item.stock_quantity || 0) < (item.warning_threshold ?? 250)).length);
 
     setTotalProducts(rawProducts.length);
     setTotalProductValue(rawProducts.reduce((sum, p) => sum + (Number(p.price) || 0), 0));
+    setEstimatedMargin(rawProducts.reduce((sum, p) => sum + ((Number(p.price) || 0) - (Number(p.cost_price) || 0)), 0));
+
+    setTotalCustomers(rawCustomers.length);
+    setNewCustomersThisWeek(rawCustomers.filter((c: any) => c.created_at && dayjs(c.created_at).isAfter(dayjs().subtract(7, 'day'))).length);
 
     const now = dayjs();
     const filteredOrders = rawOrders.filter(order => {
@@ -311,7 +323,7 @@ const Dashboard: React.FC = () => {
     
     setChartData(newChartData);
 
-  }, [rawOrders, rawProducts, rawIngredients, timeFilter, searchText, isFetching]);
+  }, [rawOrders, rawProducts, rawIngredients, rawCustomers, timeFilter, searchText, isFetching]);
 
   const generateSmoothCurve = (data: {x: number, y: number}[]) => {
     if (data.length === 0) return '';
@@ -422,6 +434,11 @@ const Dashboard: React.FC = () => {
                   <div style={{ fontSize: '20px', fontWeight: '700', color: THEME.textDark }}>
                     {isStaff ? lowStockCount : `${totalProductValue.toLocaleString()} đ`}
                   </div>
+                  {!isStaff && (
+                    <div style={{ fontSize: '11px', color: THEME.textSecondary, marginTop: '2px' }}>
+                      Lợi nhuận gộp ước tính: <Text strong style={{ color: THEME.primaryGreen, fontSize: '11px' }}>{estimatedMargin.toLocaleString()} đ</Text>
+                    </div>
+                  )}
                 </div>
               </Space>
             </div>
@@ -474,12 +491,22 @@ const Dashboard: React.FC = () => {
                 </Space>
                 <Progress type="circle" percent={totalOrders > 0 ? 100 : 0} width={42} strokeColor={THEME.primaryGreen} strokeWidth={9} />
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderTop: `1px solid ${THEME.borderLight}`, borderBottom: `1px solid ${THEME.borderLight}` }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderTop: `1px solid ${THEME.borderLight}` }}>
                 <Space size={12}>
                   <Avatar size="large" icon={<ShoppingOutlined />} style={{ backgroundColor: '#eff6ff', color: '#2563eb' }} />
                   <div><div style={{ fontSize: '12px', color: THEME.textSecondary }}>Nguyên liệu đang quản lý</div><div style={{ fontSize: '15px', fontWeight: '700', color: THEME.textDark }}>{totalIngredients} loại</div></div>
                 </Space>
                 <Progress type="circle" percent={Math.min(totalIngredients * 10, 100)} width={42} strokeColor="#2563eb" strokeWidth={9} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderTop: `1px solid ${THEME.borderLight}`, borderBottom: `1px solid ${THEME.borderLight}` }}>
+                <Space size={12}>
+                  <Avatar size="large" icon={<UserOutlined />} style={{ backgroundColor: '#faf5ff', color: '#9333ea' }} />
+                  <div>
+                    <div style={{ fontSize: '12px', color: THEME.textSecondary }}>Khách hàng</div>
+                    <div style={{ fontSize: '15px', fontWeight: '700', color: THEME.textDark }}>{totalCustomers} khách {newCustomersThisWeek > 0 ? `(+${newCustomersThisWeek} mới)` : ''}</div>
+                  </div>
+                </Space>
+                <Progress type="circle" percent={Math.min(totalCustomers * 5, 100)} width={42} strokeColor="#9333ea" strokeWidth={9} />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Space size={12}>

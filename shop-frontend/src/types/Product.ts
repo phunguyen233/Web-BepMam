@@ -1,3 +1,14 @@
+export interface ProductVariant {
+  id: number;
+  product_id: number;
+  name: string;
+  volume_ml?: number | null;
+  price: number;
+  cost_price?: number;
+  is_active?: boolean;
+  ingredients?: { ingredient_name: string; quantity: number; unit_symbol: string }[];
+}
+
 export interface Product {
   id: number;
   ten_san_pham: string;
@@ -8,4 +19,5 @@ export interface Product {
   mo_ta?: string;
   category_id?: number;
   created_at?: string;
+  variants?: ProductVariant[];
 }

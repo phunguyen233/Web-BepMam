@@ -1,3 +1,15 @@
+export interface ProductVariant {
+  id?: number;
+  product_id: number;
+  product_name?: string;
+  name: string;
+  volume_ml?: number | null;
+  price: number;
+  cost_price?: number;
+  is_active?: boolean;
+  created_at?: string;
+}
+
 export interface Product {
   id?: number;
   product_code?: string;
@@ -10,6 +22,7 @@ export interface Product {
   is_active?: boolean;
   created_at?: string;
   image_base64?: string;
+  variants?: ProductVariant[];
 }
 
 // Keep old interface for backward compatibility

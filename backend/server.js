@@ -9,11 +9,13 @@ dotenv.config();
 const { verifyAdminToken, verifyToken, verifyApiKey, verifyTokenOrApiKey } = require('./middleware/authMiddleware');
 
 const shopsRoutes = require('./routes/shops');
+const shopsController = require('./controllers/shops');
 const usersRoutes = require('./routes/users');
 const customersRoutes = require('./routes/customers');
 const unitsRoutes = require('./routes/units');
 const categoriesRoutes = require('./routes/categories');
 const productsRoutes = require('./routes/products');
+const productVariantsRoutes = require('./routes/productVariants');
 const ordersRoutes = require('./routes/orders');
 const orderItemsRoutes = require('./routes/orderItems');
 const ingredientsRoutes = require('./routes/ingredients');
@@ -21,6 +23,7 @@ const recipesRoutes = require('./routes/recipes');
 const recipeIngredientsRoutes = require('./routes/recipeIngredients');
 const inventoryImportsRoutes = require('./routes/inventoryImports');
 const inventoryLogsRoutes = require('./routes/inventoryLogs');
+const packagingBatchesRoutes = require('./routes/packagingBatches');
 const reportsRoutes = require('./routes/reports');
 const paymentRoutes = require('./routes/payment');
 const adminRoutes = require('./routes/admin');
@@ -40,11 +43,14 @@ app.get('/', (req, res) => {
 });
 
 // Public routes (accessible with x-api-key header)
-app.use('/api/shops', shopsRoutes); // get shop by api key is public
+// Only this one lookup is meant to be public - the full shops router (create/update/delete)
+// must stay behind verifyAdminToken below, it must never be mounted unauthenticated.
+app.get('/api/shops/api-key/:apiKey', shopsController.getShopByApiKey);
 app.use('/api/payment', paymentRoutes); // SePay payment endpoints
 
 // Routes accessible with either admin token or x-api-key (for shop-frontend)
 app.use('/api/products', verifyTokenOrApiKey, productsRoutes);
+app.use('/api/product-variants', verifyTokenOrApiKey, productVariantsRoutes);
 app.use('/api/categories', verifyTokenOrApiKey, categoriesRoutes);
 app.use('/api/units', verifyTokenOrApiKey, unitsRoutes);
 app.use('/api/customers', verifyTokenOrApiKey, customersRoutes);
@@ -61,6 +67,7 @@ app.use('/api/recipes', verifyAdminToken, recipesRoutes);
 app.use('/api/recipe-ingredients', verifyAdminToken, recipeIngredientsRoutes);
 app.use('/api/inventory-imports', verifyAdminToken, inventoryImportsRoutes);
 app.use('/api/inventory-logs', verifyAdminToken, inventoryLogsRoutes);
+app.use('/api/packaging-batches', verifyAdminToken, packagingBatchesRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Resource not found' });

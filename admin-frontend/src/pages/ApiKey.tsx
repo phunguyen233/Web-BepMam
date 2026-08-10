@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Card, Alert, Button, message, Spin, Typography, Space } from "antd";
-import { CopyOutlined, ReloadOutlined, CheckCircleOutlined } from "@ant-design/icons";
+import { Card, Alert, Button, message, Spin, Typography, Space, Modal, Form, Input } from "antd";
+import { CopyOutlined, ReloadOutlined, CheckCircleOutlined, EditOutlined } from "@ant-design/icons";
 import axiosClient from "../api/axiosClient";
+import { shopsAPI } from "../api/shopsAPI";
 
 const { Title, Text } = Typography;
 
@@ -17,6 +18,9 @@ const ApiKey: React.FC = () => {
   const [shopInfo, setShopInfo] = useState<ShopInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [copySuccess, setCopySuccess] = useState(false);
+  const [showEditForm, setShowEditForm] = useState(false);
+  const [savingShop, setSavingShop] = useState(false);
+  const [form] = Form.useForm();
 
   useEffect(() => {
     fetchShopInfo();
@@ -40,6 +44,21 @@ const ApiKey: React.FC = () => {
       setCopySuccess(true);
       message.success("Đã sao chép API key!");
       setTimeout(() => setCopySuccess(false), 2000);
+    }
+  };
+
+  const handleEditShop = async (values: { name: string; email: string }) => {
+    if (!shopInfo) return;
+    try {
+      setSavingShop(true);
+      const updated = await shopsAPI.updateShop(shopInfo.id, values);
+      setShopInfo(updated);
+      message.success("Đã cập nhật thông tin shop!");
+      setShowEditForm(false);
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || "Không thể cập nhật thông tin shop");
+    } finally {
+      setSavingShop(false);
     }
   };
 
@@ -105,7 +124,21 @@ const ApiKey: React.FC = () => {
         style={{ marginBottom: 24 }}
       />
 
-      <Card title="Thông tin Shop" style={{ marginBottom: 24 }}>
+      <Card
+        title="Thông tin Shop"
+        style={{ marginBottom: 24 }}
+        extra={
+          <Button
+            icon={<EditOutlined />}
+            onClick={() => {
+              form.setFieldsValue({ name: shopInfo.name, email: shopInfo.email });
+              setShowEditForm(true);
+            }}
+          >
+            Sửa thông tin
+          </Button>
+        }
+      >
         <Space direction="vertical" size="middle" style={{ width: "100%" }}>
           <div>
             <Text strong>Tên Shop: </Text>
@@ -121,6 +154,39 @@ const ApiKey: React.FC = () => {
           </div>
         </Space>
       </Card>
+
+      <Modal
+        title="Sửa thông tin shop"
+        open={showEditForm}
+        onCancel={() => setShowEditForm(false)}
+        footer={null}
+        destroyOnClose
+      >
+        <Form form={form} layout="vertical" onFinish={handleEditShop}>
+          <Form.Item
+            label="Tên shop"
+            name="name"
+            rules={[{ required: true, message: "Vui lòng nhập tên shop" }]}
+          >
+            <Input placeholder="Tên shop" />
+          </Form.Item>
+          <Form.Item
+            label="Email"
+            name="email"
+            rules={[{ type: "email", message: "Email không hợp lệ" }]}
+          >
+            <Input placeholder="Email liên hệ" />
+          </Form.Item>
+          <Form.Item>
+            <Space style={{ display: "flex", justifyContent: "flex-end" }}>
+              <Button onClick={() => setShowEditForm(false)}>Hủy</Button>
+              <Button type="primary" htmlType="submit" loading={savingShop}>
+                Lưu thay đổi
+              </Button>
+            </Space>
+          </Form.Item>
+        </Form>
+      </Modal>
 
       <Card 
         title="API Key" 

@@ -1,18 +1,41 @@
 import React, { useState, useEffect } from "react";
-import { Table, Button, Modal, Form, Select, Space, message, InputNumber } from "antd";
-import { PlusOutlined, DeleteOutlined, ReloadOutlined } from "@ant-design/icons";
-import { Ingredient } from "../types";
+import { Table, Button, Modal, Form, Select, Space, message, InputNumber, Tabs, Tag, Input, Alert } from "antd";
+import { PlusOutlined, DeleteOutlined, ReloadOutlined, SwapOutlined, MinusOutlined, InboxOutlined } from "@ant-design/icons";
+import { Ingredient, InventoryLog } from "../types";
 import { ingredientAPI } from "../api/ingredientAPI";
 import { inventoryImportAPI } from "../api/inventoryImportAPI";
+import { inventoryLogAPI } from "../api/inventoryLogAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
+import { productVariantAPI } from "../api/productVariantAPI";
+import { packagingBatchAPI } from "../api/packagingBatchAPI";
+import { ProductVariant } from "../types/Product";
+import { PackagingBatch, PackagingPlan } from "../types/Packaging";
+
+const { Option, OptGroup } = Select;
+
+const CHANGE_TYPE_LABELS: Record<string, { text: string; color: string }> = {
+  import: { text: "Nhập kho", color: "green" },
+  export: { text: "Xuất kho (bán hàng)", color: "orange" },
+  adjust: { text: "Điều chỉnh", color: "blue" },
+};
+
+const PACKAGING_STATUS_LABELS: Record<string, { text: string; color: string }> = {
+  active: { text: "Đang dùng", color: "green" },
+  expired: { text: "Hết hạn", color: "default" },
+  cancelled: { text: "Đã hủy", color: "red" },
+};
 
 const Inventory: React.FC = () => {
   const [imports, setImports] = useState<any[]>([]);
+  const [logs, setLogs] = useState<InventoryLog[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
-  const search = "";
   const [showModal, setShowModal] = useState(false);
+  const [showAdjustModal, setShowAdjustModal] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  const [logIngredientFilter, setLogIngredientFilter] = useState<number | undefined>(undefined);
+  const [logTypeFilter, setLogTypeFilter] = useState<string | undefined>(undefined);
 
   const [formData, setFormData] = useState({
     ingredient_id: 0,
@@ -20,6 +43,18 @@ const Inventory: React.FC = () => {
     unit_id: 0,
     import_price: ""
   });
+
+  // Packaging ("kho đóng gói")
+  const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [packagingBatches, setPackagingBatches] = useState<PackagingBatch[]>([]);
+  const [expandedPackagingRowKeys, setExpandedPackagingRowKeys] = useState<React.Key[]>([]);
+  const [showPackModal, setShowPackModal] = useState(false);
+  const [packForm] = Form.useForm();
+  const [packVariantId, setPackVariantId] = useState<number | undefined>(undefined);
+  const [packQuantity, setPackQuantity] = useState<number | undefined>(undefined);
+  const [packPreview, setPackPreview] = useState<PackagingPlan | null>(null);
+  const [packPreviewLoading, setPackPreviewLoading] = useState(false);
+  const [packSubmitting, setPackSubmitting] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -91,16 +126,67 @@ const Inventory: React.FC = () => {
     },
   ];
 
+  const logColumns = [
+    {
+      title: "Ngày",
+      dataIndex: "created_at",
+      key: "created_at",
+      render: (date: string) => new Date(date).toLocaleString('vi-VN'),
+    },
+    {
+      title: "Nguyên liệu",
+      dataIndex: "ingredient_name",
+      key: "ingredient_name",
+      render: (name: string, record: InventoryLog) => name || ingredients.find(i => i.id === record.ingredient_id)?.name || 'N/A',
+    },
+    {
+      title: "Loại biến động",
+      dataIndex: "change_type",
+      key: "change_type",
+      render: (type: string) => {
+        const cfg = CHANGE_TYPE_LABELS[type] || { text: type, color: 'default' };
+        return <Tag color={cfg.color}>{cfg.text}</Tag>;
+      },
+    },
+    {
+      title: "Số lượng thay đổi",
+      dataIndex: "quantity",
+      key: "quantity",
+      render: (qty: number, record: InventoryLog) => {
+        const sign = record.change_type === 'export' ? '-' : (qty >= 0 ? '+' : '');
+        const ingredient = ingredients.find(i => i.id === record.ingredient_id);
+        const unit = units.find(u => u.id === ingredient?.unit_id);
+        return (
+          <span style={{ fontWeight: 600, color: record.change_type === 'export' || qty < 0 ? '#ef4444' : '#16a34a' }}>
+            {sign}{Math.abs(qty).toLocaleString()} {unit?.symbol || ''}
+          </span>
+        );
+      },
+    },
+    {
+      title: "Ghi chú",
+      dataIndex: "note",
+      key: "note",
+      render: (note: string) => note || <span style={{ color: '#9ca3af' }}>—</span>,
+    },
+  ];
+
   const fetchData = async () => {
     try {
-      const [importsData, ingredientsData, unitsData] = await Promise.all([
+      const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData] = await Promise.all([
         inventoryImportAPI.getAll(),
         ingredientAPI.getAll(),
-        unitAPI.getAll()
+        unitAPI.getAll(),
+        inventoryLogAPI.getAll().catch(() => []),
+        productVariantAPI.getAll().catch(() => []),
+        packagingBatchAPI.getAll().catch(() => []),
       ]);
       setImports(importsData || []);
       setIngredients(ingredientsData || []);
       setUnits(unitsData || []);
+      setLogs((logsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
+      setVariants(variantsData || []);
+      setPackagingBatches(packagingData || []);
     } catch (err) {
       console.error("Error fetching data:", err);
     }
@@ -158,38 +244,341 @@ const Inventory: React.FC = () => {
     }
   };
 
-  const filteredImports = imports.filter(i =>
-    (i.ingredient_name || "").toLowerCase().includes(search.toLowerCase())
-  );
+  const handleAdjustStock = async (values: any) => {
+    try {
+      setLoading(true);
+      await inventoryLogAPI.create({
+        ingredient_id: values.ingredient_id,
+        change_type: 'adjust',
+        quantity: Number(values.quantity),
+        note: values.note,
+      });
+      message.success("Đã điều chỉnh tồn kho!");
+      setShowAdjustModal(false);
+      await fetchData();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || "Lỗi khi điều chỉnh tồn kho");
+    } finally {
+      setLoading(false);
+    }
+  };
 
+  // Debounced live preview whenever the variant or quantity in the packaging form changes
+  useEffect(() => {
+    if (!showPackModal || !packVariantId || !packQuantity || packQuantity <= 0) {
+      setPackPreview(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        setPackPreviewLoading(true);
+        const plan = await packagingBatchAPI.preview({ product_variant_id: packVariantId, quantity: packQuantity });
+        setPackPreview(plan);
+      } catch (err: any) {
+        setPackPreview(null);
+        message.error(err?.response?.data?.error || "Không tính được nguyên liệu cần dùng");
+      } finally {
+        setPackPreviewLoading(false);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [showPackModal, packVariantId, packQuantity]);
+
+  const handleOpenPackModal = () => {
+    packForm.resetFields();
+    setPackVariantId(undefined);
+    setPackQuantity(undefined);
+    setPackPreview(null);
+    setShowPackModal(true);
+  };
+
+  const handleCreatePackagingBatch = async () => {
+    if (!packVariantId || !packQuantity || packQuantity <= 0) {
+      message.error("Vui lòng chọn sản phẩm và số lượng túi");
+      return;
+    }
+    if (packPreview && !packPreview.sufficient) {
+      message.error("Kho không đủ nguyên liệu để đóng gói số lượng này");
+      return;
+    }
+    try {
+      setPackSubmitting(true);
+      await packagingBatchAPI.create({ product_variant_id: packVariantId, quantity: packQuantity });
+      message.success("Đóng gói thành công!");
+      setShowPackModal(false);
+      await fetchData();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || "Lỗi khi đóng gói sản phẩm");
+    } finally {
+      setPackSubmitting(false);
+    }
+  };
+
+  const handleDeletePackagingBatch = async (batch: PackagingBatch) => {
+    try {
+      await packagingBatchAPI.delete(batch.id);
+      message.success("Đã xóa lô đóng gói!");
+      await fetchData();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || "Lỗi khi xóa lô đóng gói");
+    }
+  };
+
+  // Group packaging batches by variant for the summary table
+  const packagingSummary = Object.values(
+    packagingBatches.reduce((acc: Record<number, { variant: PackagingBatch; batches: PackagingBatch[] }>, batch) => {
+      if (!acc[batch.product_variant_id]) {
+        acc[batch.product_variant_id] = { variant: batch, batches: [] };
+      }
+      acc[batch.product_variant_id].batches.push(batch);
+      return acc;
+    }, {})
+  ).map(({ variant, batches }) => {
+    const totalPackaged = batches.reduce((s, b) => s + b.quantity, 0);
+    const remaining = batches.filter(b => b.status === 'active').reduce((s, b) => s + b.remaining_quantity, 0);
+    const used = totalPackaged - remaining;
+    const latestBatch = batches[0]; // already sorted created_at DESC from backend
+    return {
+      key: variant.product_variant_id,
+      product_variant_id: variant.product_variant_id,
+      product_name: variant.product_name,
+      variant_name: variant.variant_name,
+      totalPackaged,
+      remaining,
+      used,
+      latestUnitCost: latestBatch?.unit_cost || 0,
+      batches,
+    };
+  });
+
+  // Group variants by product for the packaging Select's optGroup
+  const variantsByProduct = variants.reduce((acc: Record<string, ProductVariant[]>, v) => {
+    const key = v.product_name || `Sản phẩm #${v.product_id}`;
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(v);
+    return acc;
+  }, {});
+
+  const filteredLogs = logs.filter(l => {
+    if (logIngredientFilter && l.ingredient_id !== logIngredientFilter) return false;
+    if (logTypeFilter && l.change_type !== logTypeFilter) return false;
+    return true;
+  });
 
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h2 style={{ fontSize: '24px', fontWeight: 'bold' }}>Quản lý nhập kho</h2>
+        <h2 style={{ fontSize: '24px', fontWeight: 'bold' }}>Quản lý kho</h2>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={handleReloadPage}>
             Tải lại
           </Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => {
-              setFormData({ ingredient_id: 0, quantity: "", unit_id: 0, import_price: "" });
-              setShowModal(true);
-            }}
-          >
-            Nhập kho
-          </Button>
         </Space>
       </div>
 
-      <Table
-        columns={columns}
-        dataSource={filteredImports}
-        rowKey="id"
-        loading={loading}
-        pagination={{ pageSize: 10 }}
+      <Tabs
+        defaultActiveKey="import"
+        items={[
+          {
+            key: "import",
+            label: "Nhập kho",
+            children: (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+                  <Button
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={() => {
+                      setFormData({ ingredient_id: 0, quantity: "", unit_id: 0, import_price: "" });
+                      setShowModal(true);
+                    }}
+                  >
+                    Nhập kho
+                  </Button>
+                </div>
+                <Table
+                  columns={columns}
+                  dataSource={imports}
+                  rowKey="id"
+                  loading={loading}
+                  pagination={{ pageSize: 10 }}
+                />
+              </>
+            ),
+          },
+          {
+            key: "history",
+            label: "Lịch sử tồn kho",
+            children: (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+                  <Space wrap>
+                    <Select
+                      allowClear
+                      placeholder="Lọc theo nguyên liệu"
+                      style={{ width: 220 }}
+                      value={logIngredientFilter}
+                      onChange={(v) => setLogIngredientFilter(v)}
+                      showSearch
+                      optionFilterProp="children"
+                    >
+                      {ingredients.map(ing => (
+                        <Select.Option key={ing.id} value={ing.id}>{ing.name}</Select.Option>
+                      ))}
+                    </Select>
+                    <Select
+                      allowClear
+                      placeholder="Lọc theo loại biến động"
+                      style={{ width: 200 }}
+                      value={logTypeFilter}
+                      onChange={(v) => setLogTypeFilter(v)}
+                    >
+                      <Select.Option value="import">Nhập kho</Select.Option>
+                      <Select.Option value="export">Xuất kho (bán hàng)</Select.Option>
+                      <Select.Option value="adjust">Điều chỉnh</Select.Option>
+                    </Select>
+                  </Space>
+                  <Button
+                    type="primary"
+                    icon={<SwapOutlined />}
+                    onClick={() => setShowAdjustModal(true)}
+                  >
+                    Điều chỉnh kho
+                  </Button>
+                </div>
+                <Table
+                  columns={logColumns}
+                  dataSource={filteredLogs}
+                  rowKey="id"
+                  loading={loading}
+                  pagination={{ pageSize: 15 }}
+                  locale={{ emptyText: "Chưa có lịch sử biến động kho" }}
+                />
+              </>
+            ),
+          },
+          {
+            key: "packaging",
+            label: "Kho đóng gói",
+            children: (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+                  <Button
+                    type="primary"
+                    icon={<InboxOutlined />}
+                    onClick={handleOpenPackModal}
+                  >
+                    Đóng gói sản phẩm
+                  </Button>
+                </div>
+                <Table
+                  rowKey="key"
+                  dataSource={packagingSummary}
+                  loading={loading}
+                  pagination={false}
+                  locale={{ emptyText: "Chưa có túi đóng gói nào" }}
+                  columns={[
+                    {
+                      title: 'Sản phẩm — Biến thể',
+                      key: 'name',
+                      render: (_: any, record: any) => (
+                        <span style={{ fontWeight: 600 }}>{record.product_name} — {record.variant_name}</span>
+                      ),
+                    },
+                    { title: 'Tổng túi', dataIndex: 'totalPackaged', key: 'totalPackaged' },
+                    {
+                      title: 'Có sẵn',
+                      dataIndex: 'remaining',
+                      key: 'remaining',
+                      render: (v: number) => (
+                        <span style={{ fontWeight: 700, color: v > 0 ? '#16a34a' : '#ef4444' }}>
+                          {v > 0 ? `🟢 ${v}` : '🔴 Hết túi'}
+                        </span>
+                      ),
+                    },
+                    { title: 'Đã dùng', dataIndex: 'used', key: 'used' },
+                    {
+                      title: 'Giá vốn/túi gần nhất',
+                      dataIndex: 'latestUnitCost',
+                      key: 'latestUnitCost',
+                      render: (v: number) => `${(v || 0).toLocaleString('vi-VN')}đ`,
+                    },
+                  ]}
+                  expandable={{
+                    expandedRowKeys: expandedPackagingRowKeys,
+                    onExpandedRowsChange: (keys) => setExpandedPackagingRowKeys(Array.from(keys)),
+                    expandIcon: ({ expanded, onExpand, record }) => (
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={expanded ? <MinusOutlined /> : <PlusOutlined />}
+                        onClick={(e) => { e.stopPropagation(); onExpand(record, e); }}
+                        style={{ color: '#16a34a', padding: 0, width: 24, height: 24 }}
+                      />
+                    ),
+                    expandedRowRender: (record: any) => (
+                      <Table
+                        size="small"
+                        rowKey="id"
+                        pagination={false}
+                        dataSource={record.batches}
+                        columns={[
+                          { title: 'Mã lô', dataIndex: 'batch_code', key: 'batch_code' },
+                          {
+                            title: 'Ngày đóng',
+                            dataIndex: 'created_at',
+                            key: 'created_at',
+                            render: (d: string) => d ? new Date(d).toLocaleString('vi-VN') : '—',
+                          },
+                          { title: 'Số lượng', dataIndex: 'quantity', key: 'quantity' },
+                          { title: 'Còn lại', dataIndex: 'remaining_quantity', key: 'remaining_quantity' },
+                          {
+                            title: 'Giá vốn/túi',
+                            dataIndex: 'unit_cost',
+                            key: 'unit_cost',
+                            render: (v: number) => `${(v || 0).toLocaleString('vi-VN')}đ`,
+                          },
+                          {
+                            title: 'Trạng thái',
+                            dataIndex: 'status',
+                            key: 'status',
+                            render: (s: string) => {
+                              const cfg = PACKAGING_STATUS_LABELS[s] || { text: s, color: 'default' };
+                              return <Tag color={cfg.color}>{cfg.text}</Tag>;
+                            },
+                          },
+                          {
+                            title: '',
+                            key: 'action',
+                            align: 'right' as const,
+                            render: (_: any, batch: PackagingBatch) => (
+                              <Button
+                                size="small"
+                                danger
+                                icon={<DeleteOutlined style={{ fontSize: 12 }} />}
+                                disabled={batch.remaining_quantity !== batch.quantity}
+                                title={batch.remaining_quantity !== batch.quantity ? 'Đã có đơn hàng dùng lô này' : 'Xóa lô'}
+                                onClick={() => {
+                                  Modal.confirm({
+                                    title: 'Xác nhận xóa lô đóng gói',
+                                    content: `Xóa lô ${batch.batch_code}? Nguyên liệu đã dùng sẽ được hoàn lại kho.`,
+                                    okText: 'Xóa',
+                                    cancelText: 'Hủy',
+                                    onOk: () => handleDeletePackagingBatch(batch),
+                                  });
+                                }}
+                              />
+                            ),
+                          },
+                        ]}
+                      />
+                    ),
+                  }}
+                />
+              </>
+            ),
+          },
+        ]}
       />
 
       <Modal
@@ -204,7 +593,7 @@ const Inventory: React.FC = () => {
             name="ingredient_id"
             rules={[{ required: true, message: 'Vui lòng chọn nguyên liệu' }]}
           >
-            <Select placeholder="Chọn nguyên liệu">
+            <Select placeholder="Chọn nguyên liệu" showSearch optionFilterProp="children">
               {ingredients.map(ing => (
                 <Select.Option key={ing.id} value={ing.id}>
                   {ing.name}
@@ -260,10 +649,147 @@ const Inventory: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <Modal
+        title="Điều chỉnh tồn kho"
+        open={showAdjustModal}
+        onCancel={() => setShowAdjustModal(false)}
+        footer={null}
+        destroyOnClose
+      >
+        <Form onFinish={handleAdjustStock} layout="vertical">
+          <Form.Item
+            label="Nguyên liệu"
+            name="ingredient_id"
+            rules={[{ required: true, message: 'Vui lòng chọn nguyên liệu' }]}
+          >
+            <Select placeholder="Chọn nguyên liệu" showSearch optionFilterProp="children">
+              {ingredients.map(ing => (
+                <Select.Option key={ing.id} value={ing.id}>
+                  {ing.name} (tồn: {ing.stock_quantity})
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item
+            label="Số lượng thay đổi"
+            name="quantity"
+            rules={[{ required: true, message: 'Vui lòng nhập số lượng' }]}
+            extra="Nhập số dương để tăng tồn kho, số âm để giảm (ví dụ: hao hụt, kiểm kê thiếu)"
+          >
+            <InputNumber step={0.01} placeholder="Ví dụ: -5 hoặc 10" style={{ width: '100%' }} />
+          </Form.Item>
+
+          <Form.Item label="Ghi chú" name="note">
+            <Input.TextArea rows={3} placeholder="Lý do điều chỉnh..." />
+          </Form.Item>
+
+          <Form.Item>
+            <Button type="primary" htmlType="submit" loading={loading}>
+              Xác nhận điều chỉnh
+            </Button>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Đóng gói sản phẩm"
+        open={showPackModal}
+        onCancel={() => setShowPackModal(false)}
+        footer={null}
+        destroyOnClose
+        width={520}
+      >
+        <Form form={packForm} layout="vertical" onFinish={handleCreatePackagingBatch}>
+          <Form.Item label="Sản phẩm" name="product_variant_id" rules={[{ required: true, message: 'Vui lòng chọn sản phẩm' }]}>
+            <Select
+              placeholder="Chọn biến thể sản phẩm"
+              showSearch
+              filterOption={(input, option) => {
+                // Search must match the product name too (only visible as the OptGroup
+                // label, not inside each Option's own text), not just the variant label.
+                const variant = variants.find(v => v.id === option?.value);
+                const searchable = `${variant?.product_name || ''} ${variant?.name || ''} ${variant?.volume_ml || ''}`.toLowerCase();
+                return searchable.includes(input.toLowerCase());
+              }}
+              onChange={(v) => setPackVariantId(v)}
+            >
+              {Object.entries(variantsByProduct).map(([productName, productVariants]) => (
+                <OptGroup key={productName} label={productName}>
+                  {productVariants.map(v => (
+                    <Option key={v.id} value={v.id}>
+                      {v.name}{v.volume_ml ? ` (${v.volume_ml}ml)` : ''}
+                    </Option>
+                  ))}
+                </OptGroup>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item label="Số lượng túi" name="quantity" rules={[{ required: true, message: 'Vui lòng nhập số lượng túi' }]}>
+            <InputNumber
+              min={1}
+              step={1}
+              style={{ width: '100%' }}
+              placeholder="Ví dụ: 10"
+              onChange={(v) => setPackQuantity(v || undefined)}
+            />
+          </Form.Item>
+
+          {packPreviewLoading && <div style={{ color: '#9ca3af', marginBottom: 12 }}>Đang tính nguyên liệu...</div>}
+
+          {packPreview && !packPreviewLoading && (
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13, color: '#374151' }}>Nguyên liệu cần dùng</div>
+              <div style={{ border: '1px solid #f3f4f6', borderRadius: 8, overflow: 'hidden' }}>
+                {packPreview.items.map((item) => (
+                  <div
+                    key={item.ingredient_id}
+                    style={{
+                      display: 'flex', justifyContent: 'space-between', padding: '8px 12px',
+                      borderBottom: '1px solid #f3f4f6', fontSize: 13,
+                      backgroundColor: item.sufficient ? '#fff' : '#fef2f2',
+                    }}
+                  >
+                    <span>{item.ingredient_name}</span>
+                    <span style={{ color: item.sufficient ? '#374151' : '#ef4444', fontWeight: 500 }}>
+                      {item.needed_total.toLocaleString('vi-VN')} {item.unit_symbol}
+                      {!item.sufficient && ` (kho còn ${item.stock_quantity.toLocaleString('vi-VN')})`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12, fontSize: 14 }}>
+                <span style={{ fontWeight: 600 }}>Giá vốn/túi:</span>
+                <span style={{ fontWeight: 700, color: '#16a34a' }}>{packPreview.unitCost.toLocaleString('vi-VN')}đ</span>
+              </div>
+
+              <Alert
+                style={{ marginTop: 12 }}
+                type={packPreview.sufficient ? 'success' : 'error'}
+                showIcon
+                message={packPreview.sufficient ? 'Kho nguyên liệu: ĐỦ' : 'Kho nguyên liệu không đủ'}
+              />
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, paddingTop: 8, borderTop: '1px solid #f3f4f6' }}>
+            <Button onClick={() => setShowPackModal(false)}>Hủy</Button>
+            <Button
+              type="primary"
+              htmlType="submit"
+              loading={packSubmitting}
+              disabled={!!packPreview && !packPreview.sufficient}
+            >
+              Xác nhận đóng gói
+            </Button>
+          </div>
+        </Form>
+      </Modal>
     </div>
   );
 };
 
 export default Inventory;
-
-
