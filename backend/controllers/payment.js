@@ -2,7 +2,8 @@ const crypto = require('crypto');
 const ordersController = require('./orders');
 const db = require('../config/db');
 const { getIo } = require('../utils/socket');
-const { allocateInventoryForOrderItem } = require('../utils/inventoryAllocation');
+const { priceOrderItems } = require('../utils/orderPricing');
+const { validateAndApplyPromotion } = require('../utils/promotions');
 require('dotenv').config();
 
 const SEPAY_SECRET = process.env.SEPAY_SECRET;
@@ -158,11 +159,11 @@ exports.handleSePayWebhook = async (req, res, next) => {
     if (Number.isNaN(transferAmount) || transferAmount < orderTotal) {
       return res.status(400).json({ error: 'Số tiền không khớp' });
     }
-    if (order.status === 'completed') {
-      return res.json({ message: 'Order already completed', order });
+    if (order.status === 'shipping' || order.status === 'completed') {
+      return res.json({ message: 'Order already processed', order });
     }
     if (order.status === 'cancelled') {
-      return res.status(400).json({ error: 'Order is cancelled and cannot be completed' });
+      return res.status(400).json({ error: 'Order is cancelled and cannot be processed' });
     }
 
     const fakeReq = { params: { id: order.id }, user: { shop_id: order.shop_id } };
@@ -180,7 +181,7 @@ exports.createSepayOrder = async (req, res, next) => {
     }
 
     const shop_id = req.user.shop_id;
-    const { customer_id, shipping_address, total_price, order_items, items, delivery_time } = req.body;
+    const { customer_id, shipping_address, promotion_code, shipping_fee, order_items, items, delivery_time } = req.body;
     const requestedOrderId = req.body.orderId || req.body.order_id || req.body.order || null;
 
     // If an existing order id is provided, use it instead of creating a new order
@@ -207,17 +208,10 @@ exports.createSepayOrder = async (req, res, next) => {
       });
     }
 
-    const amount = Number(total_price || req.body.amount || 0);
-    const info = String(req.body.info || req.body.note || `Thanh toán đơn hàng`).trim();
-
-    if (!amount || Number.isNaN(amount) || amount <= 0) {
-      return res.status(400).json({ error: 'Amount phải lớn hơn 0' });
-    }
+    const orderItemsToInsert = order_items || items || [];
 
     const client = await db.pool.connect();
     try {
-      await client.query('BEGIN');
-
       // generate order_code similar to orders.createOrder
       const codeQuery = `SELECT COALESCE(MAX(CAST(SUBSTRING(order_code FROM 3) AS INTEGER)), 0) + 1 AS next_number
                          FROM orders WHERE shop_id = $1 AND order_code LIKE 'DH%'`;
@@ -225,39 +219,47 @@ exports.createSepayOrder = async (req, res, next) => {
       const nextNumber = codeResult.rows[0].next_number;
       const order_code = 'DH' + nextNumber.toString();
 
+      await client.query('BEGIN');
+
+      // Price every line server-side - never trust a client-supplied total. Stock is NOT
+      // deducted here; that happens on the pending -> shipping transition (webhook confirmation).
+      const { items: pricedItems, subtotal } = await priceOrderItems(client, { shop_id, order_items: orderItemsToInsert });
+
+      let discount_amount = 0;
+      let promotion_id = null;
+      let appliedPromotionCode = null;
+      if (promotion_code) {
+        const applied = await validateAndApplyPromotion(client, { code: promotion_code, shop_id, subtotal });
+        discount_amount = applied.discount_amount;
+        promotion_id = applied.promotion_id;
+        appliedPromotionCode = applied.promotion_code;
+        await client.query('UPDATE promotions SET used_count = used_count + 1 WHERE id = $1', [promotion_id]);
+      }
+
+      const validShippingFee = Number(shipping_fee) || 0;
+      const amount = subtotal - discount_amount + validShippingFee;
+
       const validCustomerId = customer_id && !isNaN(customer_id) ? customer_id : null;
       const validDeliveryTime = delivery_time || null;
       const orderResult = await client.query(
-        'INSERT INTO orders (customer_id, shipping_address, total_price, status, shop_id, order_code, delivery_time) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
-        [validCustomerId, shipping_address || null, amount || 0, 'pending', shop_id, order_code, validDeliveryTime]
+        `INSERT INTO orders
+          (customer_id, shipping_address, subtotal, discount_amount, shipping_fee, total_price,
+           status, shop_id, order_code, delivery_time, promotion_id, promotion_code)
+         VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10,$11) RETURNING *`,
+        [validCustomerId, shipping_address || null, subtotal, discount_amount, validShippingFee, amount,
+         shop_id, order_code, validDeliveryTime, promotion_id, appliedPromotionCode]
       );
 
       const newOrder = orderResult.rows[0];
 
-      const orderItemsToInsert = order_items || items || [];
       const insertedItems = [];
-      if (orderItemsToInsert.length > 0) {
-        for (const item of orderItemsToInsert) {
-          const productVariantId = item.product_variant_id || item.ma_bien_the;
-          if (!productVariantId) {
-            throw Object.assign(new Error('Vui lòng chọn biến thể sản phẩm cho từng món trong đơn hàng'), { status: 400 });
-          }
-          const quantity = item.quantity || item.so_luong;
-
-          const { cost_price } = await allocateInventoryForOrderItem(client, {
-            product_variant_id: productVariantId,
-            quantity,
-            shop_id,
-            order_id: newOrder.id,
-            order_code,
-          });
-
-          const itemResult = await client.query(
-            'INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-            [newOrder.id, item.product_id || item.ma_san_pham, productVariantId, quantity, item.price || item.don_gia, cost_price]
-          );
-          insertedItems.push(itemResult.rows[0]);
-        }
+      for (const item of pricedItems) {
+        const itemResult = await client.query(
+          `INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price, subtotal)
+           VALUES ($1,$2,$3,$4,$5,0,$6) RETURNING *`,
+          [newOrder.id, item.product_id, item.product_variant_id, item.quantity, item.price, item.subtotal]
+        );
+        insertedItems.push(itemResult.rows[0]);
       }
 
       await client.query('COMMIT');
@@ -289,30 +291,18 @@ exports.createSepayOrder = async (req, res, next) => {
     if (error.insufficient) {
       return res.status(error.status || 400).json({ error: error.message, insufficient: error.insufficient });
     }
+    if (error.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
     next(error);
   }
 };
 
-// Cancel order (from QR modal)
+// Cancel order (from QR modal) - routed through updateOrderStatus so the reversal side
+// effects run correctly if the order somehow already reached 'shipping'.
 exports.cancelSepayOrder = async (req, res, next) => {
-  try {
-    const { id } = req.params;
-    const shop_id = req.user.shop_id;
-
-    const orderCheck = await db.query('SELECT status FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
-    if (orderCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-    const currentStatus = orderCheck.rows[0].status;
-    if (currentStatus === 'completed' || currentStatus === 'cancelled') {
-      return res.status(400).json({ message: 'Cannot cancel this order' });
-    }
-
-    const result = await db.query('UPDATE orders SET status = $1 WHERE id = $2 AND shop_id = $3 RETURNING *', ['cancelled', id, shop_id]);
-    res.json({ message: 'Order cancelled', order: result.rows[0] });
-  } catch (error) {
-    next(error);
-  }
+  const fakeReq = { params: req.params, body: { trang_thai: 'cancelled' }, user: req.user };
+  return ordersController.updateOrderStatus(fakeReq, res, next);
 };
 
 // Mark paid clicked by customer — does not finalize until webhook confirms

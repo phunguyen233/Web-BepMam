@@ -4,12 +4,16 @@ export interface OrderItem {
   id?: number;
   order_id?: number;
   product_id: number;
+  product_name?: string;
   product_variant_id?: number;
   variant_name?: string;
   quantity: number;
   price: number;
-  name?: string;
+  cost_price?: number;
+  subtotal?: number;
 }
+
+export type OrderStatus = 'pending' | 'shipping' | 'completed' | 'cancelled';
 
 export interface Order {
   id?: number;
@@ -17,8 +21,17 @@ export interface Order {
   customer_id?: number;
   shop_id?: number;
   shipping_address?: string;
+  subtotal?: number;
+  discount_amount?: number;
+  shipping_fee?: number;
+  actual_shipping_fee?: number | null;
   total_price?: number;
-  status?: 'pending' | 'completed' | 'cancelled';
+  total_cost?: number;
+  total_expense?: number;
+  profit?: number;
+  promotion_id?: number | null;
+  promotion_code?: string | null;
+  status?: OrderStatus;
   created_at?: string;
   delivery_time?: string;
   order_items?: OrderItem[];
@@ -38,8 +51,19 @@ export const orderAPI = {
     const res = await axiosClient.get(`${endpoint}/${id}`);
     return res.data;
   },
-  create: async (payload: { customer_id: number | null; shipping_address: string; total_price: number; status?: string; delivery_time?: string | null; order_items: { product_id: number; product_variant_id: number; quantity: number; price: number }[] }) => {
+  create: async (payload: {
+    customer_id: number | null;
+    shipping_address: string;
+    promotion_code?: string | null;
+    shipping_fee?: number;
+    delivery_time?: string | null;
+    order_items: { product_variant_id: number; quantity: number }[];
+  }) => {
     const res = await axiosClient.post(endpoint, payload);
+    return res.data;
+  },
+  update: async (id: number, payload: { customer_id?: number | null; shipping_address?: string; actual_shipping_fee?: number | null; delivery_time?: string | null }) => {
+    const res = await axiosClient.put(`${endpoint}/${id}`, payload);
     return res.data;
   },
   search: async (q: string) => {
@@ -50,18 +74,12 @@ export const orderAPI = {
     const res = await axiosClient.delete(`${endpoint}/${id}`);
     return res.data;
   },
-  updateStatus: async (id: number, trang_thai: string, tien_ship?: number, packagedItems?: any[], voucherType?: 'amount' | 'percent', voucherValue?: number) => {
-    const url = `${endpoint}/${id}/status`;
-    const payload: any = { trang_thai };
-    if (typeof tien_ship === 'number') payload.tien_ship = tien_ship;
-    if (Array.isArray(packagedItems) && packagedItems.length > 0) payload.packaged_items = packagedItems;
-    if (voucherType && typeof voucherValue !== 'undefined') {
-      // prefer explicit type+value; backend will compute so_tien_giam
-      payload.voucher_type = voucherType;
-      payload.voucher_value = voucherValue;
-    }
-    console.debug('orderAPI.updateStatus ->', url, payload);
-    const res = await axiosClient.put(url, payload);
+  updateStatus: async (
+    id: number,
+    trang_thai: OrderStatus,
+    extra?: { actual_shipping_fee?: number | null; packaging_materials?: { packaging_material_id: number; quantity: number }[] }
+  ) => {
+    const res = await axiosClient.put(`${endpoint}/${id}/status`, { trang_thai, ...extra });
     return res.data;
   },
 };

@@ -30,3 +30,21 @@ export interface PackagingPlan {
   unitCost: number;
   sufficient: boolean;
 }
+
+export interface IngredientPackagingBatch {
+  id: number;
+  batch_code: string;
+  ingredient_id: number;
+  ingredient_name?: string;
+  quantity: number;
+  remaining_quantity: number;
+  quantity_per_pack: number;
+  unit_id: number;
+  unit_symbol?: string;
+  unit_cost: number;
+  shop_id?: number;
+  status: 'active' | 'expired' | 'cancelled';
+  packaged_at?: string;
+  expires_at?: string | null;
+  created_at?: string;
+}

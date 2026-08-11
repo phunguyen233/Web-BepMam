@@ -1,5 +1,24 @@
 const db = require('../config/db');
 
+// avg_price is the weighted-average PURCHASE price across the ingredient's full
+// inventory_imports history (not just currently-held stock) - recomputed from scratch
+// every time an import is created/edited/deleted so it's always correct and idempotent.
+const recalculateIngredientAvgPrice = async (client, ingredientId) => {
+  const result = await client.query(
+    `SELECT COALESCE(
+       SUM(ii.quantity * u.conversion_factor * ii.import_price) / NULLIF(SUM(ii.quantity * u.conversion_factor), 0),
+       0
+     ) AS avg_price
+     FROM inventory_imports ii
+     JOIN units u ON u.id = ii.unit_id
+     WHERE ii.ingredient_id = $1`,
+    [ingredientId]
+  );
+  const avgPrice = Number(result.rows[0].avg_price) || 0;
+  await client.query('UPDATE ingredients SET avg_price = $1 WHERE id = $2', [avgPrice, ingredientId]);
+  return avgPrice;
+};
+
 exports.getAllInventoryImports = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
@@ -40,111 +59,170 @@ exports.getInventoryImportById = async (req, res, next) => {
 };
 
 exports.createInventoryImport = async (req, res, next) => {
+  const client = await db.pool.connect();
   try {
     const { ingredient_id, quantity, unit_id, import_price } = req.body;
     const shop_id = req.user.shop_id;
-    
-    // Verify ingredient belongs to this shop
-    const ingredientCheck = await db.query('SELECT id FROM ingredients WHERE id = $1 AND shop_id = $2', [ingredient_id, shop_id]);
+
+    await client.query('BEGIN');
+
+    // Verify ingredient belongs to this shop, and lock it against concurrent imports
+    const ingredientCheck = await client.query(
+      'SELECT id FROM ingredients WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      [ingredient_id, shop_id]
+    );
     if (ingredientCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Ingredient not found or does not belong to your shop' });
     }
-    
-    const result = await db.query(
+
+    const unitResult = await client.query('SELECT conversion_factor FROM units WHERE id = $1', [unit_id]);
+    if (unitResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Đơn vị không tồn tại' });
+    }
+    const factor = Number(unitResult.rows[0].conversion_factor);
+    const baseQuantity = Number(quantity) * factor;
+
+    const result = await client.query(
       `INSERT INTO inventory_imports (ingredient_id, quantity, unit_id, import_price, shop_id)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
       [ingredient_id, quantity, unit_id, import_price, shop_id]
     );
 
-    // Convert imported quantity to the ingredient's stored unit before updating stock quantity
-    const ingredientResult = await db.query('SELECT unit_id, stock_quantity, avg_price FROM ingredients WHERE id = $1 AND shop_id = $2', [ingredient_id, shop_id]);
-    const ingredientRow = ingredientResult.rows[0];
-    const ingredientUnitId = ingredientRow.unit_id;
-    const oldStock = Number(ingredientRow.stock_quantity) || 0;
-    const oldAvgPrice = Number(ingredientRow.avg_price) || 0;
-
-    const unitRows = await db.query('SELECT id, base_unit_id, conversion_factor, type FROM units');
-    const unitMap = {};
-    unitRows.rows.forEach(u => {
-      unitMap[u.id] = u;
-    });
-
-    const getFactorToBase = (unitId) => {
-      const unit = unitMap[unitId];
-      if (!unit) return null;
-      if (!unit.base_unit_id) return 1;
-      const parentFactor = getFactorToBase(unit.base_unit_id);
-      if (parentFactor === null) return null;
-      return unit.conversion_factor * parentFactor;
-    };
-
-    const fromUnit = unitMap[unit_id];
-    const toUnit = unitMap[ingredientUnitId];
-    if (!fromUnit || !toUnit || fromUnit.type !== toUnit.type) {
-      return res.status(400).json({ error: 'Đơn vị nhập kho và đơn vị của nguyên liệu không cùng loại' });
-    }
-
-    const fromFactor = getFactorToBase(fromUnit.id);
-    const toFactor = getFactorToBase(toUnit.id);
-    if (fromFactor === null || toFactor === null) {
-      return res.status(400).json({ error: 'Không thể quy đổi đơn vị' });
-    }
-
-    const convertedQuantity = (quantity * fromFactor) / toFactor;
-    const newStock = oldStock + convertedQuantity;
-    // Weighted-average cost: blend the existing stock value with the newly imported value
-    const newAvgPrice = newStock === 0
-      ? 0
-      : ((oldStock * oldAvgPrice) + (convertedQuantity * import_price)) / newStock;
-
-    await db.query(
-      'UPDATE ingredients SET stock_quantity = $1, avg_price = $2 WHERE id = $3 AND shop_id = $4',
-      [newStock, newAvgPrice, ingredient_id, shop_id]
+    await client.query(
+      'UPDATE ingredients SET stock_quantity = stock_quantity + $1 WHERE id = $2',
+      [baseQuantity, ingredient_id]
     );
 
-    await db.query(
+    await recalculateIngredientAvgPrice(client, ingredient_id);
+
+    await client.query(
       `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, 'import', $2, $3, $4)`,
-      [ingredient_id, convertedQuantity, 'Nhập kho', shop_id]
+       VALUES ($1, 'import', $2, 'Nhập kho', $3)`,
+      [ingredient_id, baseQuantity, shop_id]
     );
 
+    await client.query('COMMIT');
     res.status(201).json(result.rows[0]);
   } catch (error) {
+    await client.query('ROLLBACK');
     next(error);
+  } finally {
+    client.release();
   }
 };
 
 exports.updateInventoryImport = async (req, res, next) => {
+  const client = await db.pool.connect();
   try {
     const { id } = req.params;
-    const { ingredient_id, quantity, unit_id, import_price } = req.body;
+    const { quantity, unit_id, import_price } = req.body;
     const shop_id = req.user.shop_id;
-    
-    const result = await db.query(
-      `UPDATE inventory_imports
-       SET ingredient_id = $1, quantity = $2, unit_id = $3, import_price = $4
-       WHERE id = $5 AND shop_id = $6 RETURNING *`,
-      [ingredient_id, quantity, unit_id, import_price, id, shop_id]
+
+    await client.query('BEGIN');
+
+    const importResult = await client.query(
+      'SELECT * FROM inventory_imports WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      [id, shop_id]
     );
-    if (result.rows.length === 0) {
+    if (importResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Inventory import not found' });
     }
+    const oldImport = importResult.rows[0];
+
+    const unitsResult = await client.query(
+      'SELECT id, conversion_factor FROM units WHERE id = $1 OR id = $2',
+      [oldImport.unit_id, unit_id]
+    );
+    const unitMap = {};
+    unitsResult.rows.forEach((u) => { unitMap[u.id] = Number(u.conversion_factor); });
+    if (unitMap[unit_id] === undefined) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Đơn vị không tồn tại' });
+    }
+
+    const oldBaseQuantity = Number(oldImport.quantity) * unitMap[oldImport.unit_id];
+    const newBaseQuantity = Number(quantity) * unitMap[unit_id];
+
+    await client.query(
+      'UPDATE ingredients SET stock_quantity = stock_quantity - $1 + $2 WHERE id = $3',
+      [oldBaseQuantity, newBaseQuantity, oldImport.ingredient_id]
+    );
+
+    const result = await client.query(
+      `UPDATE inventory_imports SET quantity = $1, unit_id = $2, import_price = $3
+       WHERE id = $4 RETURNING *`,
+      [quantity, unit_id, import_price, id]
+    );
+
+    await recalculateIngredientAvgPrice(client, oldImport.ingredient_id);
+
+    await client.query('COMMIT');
     res.json(result.rows[0]);
   } catch (error) {
+    await client.query('ROLLBACK');
     next(error);
+  } finally {
+    client.release();
   }
 };
 
 exports.deleteInventoryImport = async (req, res, next) => {
+  const client = await db.pool.connect();
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
-    const result = await db.query('DELETE FROM inventory_imports WHERE id = $1 AND shop_id = $2 RETURNING id', [id, shop_id]);
-    if (result.rows.length === 0) {
+
+    await client.query('BEGIN');
+
+    const importResult = await client.query(
+      'SELECT * FROM inventory_imports WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      [id, shop_id]
+    );
+    if (importResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Inventory import not found' });
     }
+    const importRow = importResult.rows[0];
+
+    const unitResult = await client.query('SELECT conversion_factor FROM units WHERE id = $1', [importRow.unit_id]);
+    const factor = Number(unitResult.rows[0].conversion_factor);
+    const baseQuantity = Number(importRow.quantity) * factor;
+
+    const ingredientResult = await client.query(
+      'SELECT stock_quantity FROM ingredients WHERE id = $1 FOR UPDATE',
+      [importRow.ingredient_id]
+    );
+    const currentStock = Number(ingredientResult.rows[0].stock_quantity);
+
+    if (currentStock < baseQuantity) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Không thể xóa phiếu nhập vì tồn kho hiện tại không đủ' });
+    }
+
+    await client.query(
+      'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2',
+      [baseQuantity, importRow.ingredient_id]
+    );
+
+    await client.query('DELETE FROM inventory_imports WHERE id = $1', [id]);
+
+    await recalculateIngredientAvgPrice(client, importRow.ingredient_id);
+
+    await client.query(
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
+       VALUES ($1, 'adjust', $2, $3, $4)`,
+      [importRow.ingredient_id, baseQuantity, `Xóa phiếu nhập kho #${id}`, shop_id]
+    );
+
+    await client.query('COMMIT');
     res.json({ message: 'Inventory import deleted successfully' });
   } catch (error) {
+    await client.query('ROLLBACK');
     next(error);
+  } finally {
+    client.release();
   }
 };

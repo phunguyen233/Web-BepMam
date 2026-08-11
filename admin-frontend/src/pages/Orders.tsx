@@ -1,26 +1,44 @@
 import React, { useEffect, useState } from "react";
-import { Table, Button, Modal, Form, Input, Select, Space, message, DatePicker, InputNumber, Tag , Card, Dropdown } from "antd";
-import { EyeOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined } from "@ant-design/icons";
+import { Table, Button, Modal, Form, Input, Select, Space, message, DatePicker, InputNumber, Tag, Card, Dropdown, Radio } from "antd";
+import { EyeOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, CarOutlined } from "@ant-design/icons";
 import dayjs from 'dayjs';
-import { orderAPI, Order } from "../api/orderAPI";
+import { orderAPI, Order, OrderStatus } from "../api/orderAPI";
 import { productAPI } from "../api/productAPI";
 import { customerAPI } from "../api/customerAPI";
 import { packagingBatchAPI } from "../api/packagingBatchAPI";
+import { promotionAPI } from "../api/promotionAPI";
+import { packagingMaterialAPI, PackagingMaterial } from "../api/packagingMaterialAPI";
 import { PackagingBatch } from "../types/Packaging";
+
+// Mirrors backend STATUS_TRANSITIONS in controllers/orders.js - keep in sync.
+const STATUS_TRANSITIONS: Record<string, { key: OrderStatus; label: string }[]> = {
+    pending: [
+        { key: 'shipping', label: 'Xác nhận xử lý (trừ kho)' },
+        { key: 'cancelled', label: 'Hủy đơn' },
+    ],
+    shipping: [
+        { key: 'completed', label: 'Hoàn thành' },
+        { key: 'cancelled', label: 'Hủy đơn' },
+    ],
+    completed: [],
+    cancelled: [],
+};
 
 const Orders = () => {
     const [orders, setOrders] = useState<Order[]>([]);
     const [loading, setLoading] = useState(false);
     const [query, setQuery] = useState("");
-    const [selectedStatus, setSelectedStatus] = useState<'all' | 'pending' | 'completed' | 'cancelled'>('all');
+    const [selectedStatus, setSelectedStatus] = useState<'all' | OrderStatus>('all');
     const [detail, setDetail] = useState<Order | null>(null);
     const [showAddModal, setShowAddModal] = useState(false);
     const [customers, setCustomers] = useState<any[]>([]);
     const [products, setProducts] = useState<any[]>([]);
+    const [actualShippingFeeInput, setActualShippingFeeInput] = useState<number | null>(null);
 
     // add order form state
+    const [customerMode, setCustomerMode] = useState<'existing' | 'new'>('existing');
     const [selectedCustomer, setSelectedCustomer] = useState<number | undefined>(undefined);
-    // recipient name removed from schema
+    const [newCustomerName, setNewCustomerName] = useState("");
     const [recipientPhone, setRecipientPhone] = useState("");
     const [recipientAddress, setRecipientAddress] = useState("");
     const [deliveryTime, setDeliveryTime] = useState<string | null>(null);
@@ -28,10 +46,24 @@ const Orders = () => {
     const [selectedProduct, setSelectedProduct] = useState<number | undefined>(undefined);
     const [selectedVariant, setSelectedVariant] = useState<number | undefined>(undefined);
     const [packagingBatches, setPackagingBatches] = useState<PackagingBatch[]>([]);
+    const [shippingFee, setShippingFee] = useState<number>(0);
+    const [promotionCodeInput, setPromotionCodeInput] = useState("");
+    const [appliedPromotion, setAppliedPromotion] = useState<{ code: string; discount_amount: number } | null>(null);
+    const [promotionChecking, setPromotionChecking] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
 
-    // Use enum values from your DB: 'pending','completed','cancelled'
+    // "Xác nhận xử lý (trừ kho)" modal state - pending -> shipping transition
+    const [processingOrder, setProcessingOrder] = useState<Order | null>(null);
+    const [packagingMaterials, setPackagingMaterials] = useState<PackagingMaterial[]>([]);
+    const [processActualShippingFee, setProcessActualShippingFee] = useState<number | null>(null);
+    const [processMaterialLines, setProcessMaterialLines] = useState<Array<{ packaging_material_id: number; name: string; unit_symbol?: string; quantity: number }>>([]);
+    const [processSelectedMaterial, setProcessSelectedMaterial] = useState<number | undefined>(undefined);
+    const [processSelectedQty, setProcessSelectedQty] = useState<number>(1);
+    const [processSubmitting, setProcessSubmitting] = useState(false);
+
     const statusLabels: Record<string, string> = {
-        pending: "Đang chờ",
+        pending: "Chờ xác nhận",
+        shipping: "Đang giao",
         completed: "Hoàn thành",
         cancelled: "Đã hủy",
     };
@@ -43,7 +75,7 @@ const Orders = () => {
             setOrders(data);
         } catch (err) {
             console.error(err);
-            alert("Lỗi khi lấy đơn hàng");
+            message.error("Lỗi khi lấy đơn hàng");
         } finally {
             setLoading(false);
         }
@@ -91,7 +123,94 @@ const Orders = () => {
             setOrders(res);
         } catch (err) {
             console.error(err);
-            alert("Lỗi tìm kiếm");
+            message.error("Lỗi tìm kiếm");
+        }
+    };
+
+    const handleUpdateStatus = async (orderId: number, trang_thai: OrderStatus) => {
+        try {
+            await orderAPI.updateStatus(orderId, trang_thai);
+            message.success("Cập nhật trạng thái thành công");
+            fetchOrders();
+            if (detail?.id === orderId) {
+                const updated = await orderAPI.getById(orderId);
+                setDetail(updated);
+            }
+        } catch (err: any) {
+            const backendMessage = err?.response?.data?.error || err?.response?.data?.message;
+            const insufficient = err?.response?.data?.insufficient;
+            if (insufficient?.length) {
+                message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name})`);
+            } else {
+                message.error(backendMessage || "Cập nhật thất bại");
+            }
+        }
+    };
+
+    const openProcessModal = async (order: Order) => {
+        try {
+            const data = await packagingMaterialAPI.getAll();
+            setPackagingMaterials(data);
+        } catch (err) {
+            console.error('Lỗi khi lấy vật tư', err);
+        }
+        setProcessingOrder(order);
+        setProcessActualShippingFee(order.actual_shipping_fee ?? null);
+        setProcessMaterialLines([]);
+        setProcessSelectedMaterial(undefined);
+        setProcessSelectedQty(1);
+    };
+
+    const addProcessMaterialLine = () => {
+        if (!processSelectedMaterial) {
+            message.error("Vui lòng chọn vật tư");
+            return;
+        }
+        const mat = packagingMaterials.find(m => m.id === processSelectedMaterial);
+        if (!mat) return;
+        const existing = processMaterialLines.find(l => l.packaging_material_id === processSelectedMaterial);
+        if (existing) {
+            setProcessMaterialLines(processMaterialLines.map(l =>
+                l.packaging_material_id === processSelectedMaterial ? { ...l, quantity: l.quantity + processSelectedQty } : l
+            ));
+        } else {
+            setProcessMaterialLines([...processMaterialLines, {
+                packaging_material_id: mat.id,
+                name: mat.name,
+                unit_symbol: mat.unit_symbol,
+                quantity: processSelectedQty,
+            }]);
+        }
+        setProcessSelectedMaterial(undefined);
+        setProcessSelectedQty(1);
+    };
+
+    const handleConfirmProcess = async () => {
+        if (!processingOrder?.id) return;
+        try {
+            setProcessSubmitting(true);
+            await orderAPI.updateStatus(processingOrder.id, 'shipping', {
+                actual_shipping_fee: processActualShippingFee,
+                packaging_materials: processMaterialLines.map(l => ({ packaging_material_id: l.packaging_material_id, quantity: l.quantity })),
+            });
+            message.success("Đã xác nhận xử lý đơn hàng và trừ kho");
+            const orderId = processingOrder.id;
+            setProcessingOrder(null);
+            fetchOrders();
+            if (detail?.id === orderId) {
+                const updated = await orderAPI.getById(orderId);
+                setDetail(updated);
+            }
+        } catch (err: any) {
+            const backendMessage = err?.response?.data?.error || err?.response?.data?.message;
+            const insufficient = err?.response?.data?.insufficient;
+            if (insufficient?.length) {
+                message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name})`);
+            } else {
+                message.error(backendMessage || "Lỗi khi xác nhận xử lý đơn hàng");
+            }
+        } finally {
+            setProcessSubmitting(false);
         }
     };
 
@@ -106,6 +225,11 @@ const Orders = () => {
                 color: "#faad14",
                 bg: "#fff7e6",
                 text: "Chờ xác nhận"
+            },
+            shipping: {
+                color: "#1677ff",
+                bg: "#e6f4ff",
+                text: "Đang giao"
             },
             completed: {
                 color: "#22aa44",
@@ -180,7 +304,7 @@ const Orders = () => {
                         fontWeight: 500
                     }}
                 >
-                    {record.customer_name || "N/A"}
+                    {record.customer_name || "Khách vãng lai"}
                 </span>
             </div>
 
@@ -213,39 +337,17 @@ const Orders = () => {
     key: "shipping_address",
     width: 250,
     render: (address: string) => (
-        <div>
-            <div
-                style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    marginBottom: 8
-                }}
-            >
-                <EnvironmentOutlined
-                    style={{
-                        color: "#6b7280"
-                    }}
-                />
-
-                <span>{address}</span>
-            </div>
-
-            <div
-                style={{
-                    color: "#6b7280"
-                }}
-            >
-                Hà Nội, Việt Nam
-            </div>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+            <EnvironmentOutlined style={{ color: "#6b7280", marginTop: 4 }} />
+            <span>{address}</span>
         </div>
     )
 },
         {
-            title: " ",
+            title: "Tổng tiền",
             dataIndex: "total_price",
             key: "total_price",
-           render: (amount: number) => (
+           render: (amount: number, record: Order) => (
     <div>
         <div
             style={{
@@ -256,83 +358,114 @@ const Orders = () => {
         >
             {amount?.toLocaleString("vi-VN")}₫
         </div>
-
-        <div
-            style={{
-                color: "#6b7280",
-                fontSize: 10
-            }}
-        >
-            COD
-        </div>
+        {!!record.discount_amount && (
+            <div style={{ color: "#d97706", fontSize: 12 }}>
+                Giảm {record.discount_amount.toLocaleString("vi-VN")}₫{record.promotion_code ? ` (${record.promotion_code})` : ""}
+            </div>
+        )}
     </div>
 ),
         },
-        
+
 {
   title: " ",
   key: "action",
-  render: (_: any, record: Order) => (
-    <Space>
-      {/* Nút xem chi tiết */}
-      <Button
-        type="link"
-        icon={<EyeOutlined />}
-        onClick={() => handleViewDetail(record)}
-      >
-        Xem chi tiết
-      </Button>
-
-      {/* Nút 3 chấm */}
-      <Dropdown
-        menu={{
-          items: [
-            {
-              key: "pending",
-              label: "Chờ xử lý",
-            },
-            {
-              key: "completed",
-              label: "Hoàn thành",
-            },
-            {
-              key: "cancelled",
-              label: "Đã hủy",
-            },
-          ],
-          onClick: async ({ key }) => {
-            try {
-              await orderAPI.updateStatus(record.id!, key);
-              message.success("Cập nhật trạng thái thành công");
-              fetchOrders();
-            } catch {
-              message.error("Cập nhật thất bại");
-            }
-          },
-        }}
-        trigger={["click"]}
-      >
+  render: (_: any, record: Order) => {
+    const nextOptions = STATUS_TRANSITIONS[record.status || 'pending'] || [];
+    return (
+      <Space>
         <Button
-          icon={<MoreOutlined />}
-          shape="circle"
-        />
-      </Dropdown>
-    </Space>
-  ),
+          type="link"
+          icon={<EyeOutlined />}
+          onClick={() => handleViewDetail(record)}
+        >
+          Xem chi tiết
+        </Button>
+
+        {nextOptions.length > 0 && (
+          <Dropdown
+            menu={{
+              items: nextOptions.map(opt => ({ key: opt.key, label: opt.label, danger: opt.key === 'cancelled' })),
+              onClick: ({ key }) => {
+                if (key === 'shipping') {
+                  openProcessModal(record);
+                } else {
+                  handleUpdateStatus(record.id!, key as OrderStatus);
+                }
+              },
+            }}
+            trigger={["click"]}
+          >
+            <Button icon={<MoreOutlined />} shape="circle" />
+          </Dropdown>
+        )}
+      </Space>
+    );
+  },
 },
     ];
 
-    const openAddModal = async () => {
-        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches()]);
+    const resetAddOrderForm = () => {
+        setCustomerMode('existing');
         setSelectedCustomer(undefined);
+        setNewCustomerName("");
         setRecipientPhone("");
         setRecipientAddress("");
         setDeliveryTime(null);
         setOrderItems([]);
+        setShippingFee(0);
+        setPromotionCodeInput("");
+        setAppliedPromotion(null);
+    };
+
+    const openAddModal = async () => {
+        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches()]);
+        resetAddOrderForm();
         setShowAddModal(true);
     };
 
-    const handleAddOrderSubmit = async (values: any) => {
+    const orderSubtotal = orderItems.reduce((total, item) => total + (item.so_luong * item.don_gia), 0);
+    const orderDiscount = appliedPromotion?.discount_amount || 0;
+    const orderTotal = orderSubtotal - orderDiscount + (shippingFee || 0);
+
+    const handleApplyPromotion = async () => {
+        if (!promotionCodeInput.trim()) {
+            message.error("Vui lòng nhập mã khuyến mại");
+            return;
+        }
+        if (orderSubtotal <= 0) {
+            message.error("Vui lòng thêm sản phẩm trước khi áp dụng mã khuyến mại");
+            return;
+        }
+        try {
+            setPromotionChecking(true);
+            const result = await promotionAPI.validate(promotionCodeInput.trim(), orderSubtotal);
+            setAppliedPromotion({ code: result.promotion_code, discount_amount: result.discount_amount });
+            message.success(`Áp dụng mã thành công, giảm ${result.discount_amount.toLocaleString("vi-VN")}₫`);
+        } catch (err: any) {
+            setAppliedPromotion(null);
+            message.error(err?.response?.data?.error || "Mã khuyến mại không hợp lệ");
+        } finally {
+            setPromotionChecking(false);
+        }
+    };
+
+    // Any change to the items invalidates a previously-applied promotion (its discount was
+    // computed off the old subtotal) - staff must re-apply the code to get a fresh amount.
+    const addOrderItem = (item: typeof orderItems[number]) => {
+        setOrderItems(prev => [...prev, item]);
+        setAppliedPromotion(null);
+    };
+    const updateOrderItemQty = (index: number, qty: number) => {
+        setOrderItems(prev => prev.map((it, i) => i === index ? { ...it, so_luong: qty } : it));
+        setAppliedPromotion(null);
+    };
+    const removeOrderItem = (index: number) => {
+        setOrderItems(prev => prev.filter((_, i) => i !== index));
+        setAppliedPromotion(null);
+    };
+
+    const handleAddOrderSubmit = async () => {
         if (orderItems.length === 0) {
             message.error("Vui lòng thêm ít nhất một sản phẩm");
             return;
@@ -341,37 +474,47 @@ const Orders = () => {
             message.error("Vui lòng nhập địa chỉ giao");
             return;
         }
+        if (customerMode === 'new' && !newCustomerName.trim()) {
+            message.error("Vui lòng nhập tên khách hàng");
+            return;
+        }
 
         try {
-            const totalPrice = orderItems.reduce((total, item) => total + (item.so_luong * item.don_gia), 0);
+            setSubmitting(true);
+            let customerId: number | null = selectedCustomer || null;
+
+            if (customerMode === 'new') {
+                const newCustomer = await customerAPI.create({
+                    name: newCustomerName.trim(),
+                    phone: recipientPhone,
+                    address: recipientAddress,
+                });
+                customerId = newCustomer.id;
+            }
 
             const orderData = {
-                customer_id: selectedCustomer || null,
+                customer_id: customerId,
                 shipping_address: recipientAddress,
-                total_price: totalPrice,
-                status: 'pending',
+                promotion_code: appliedPromotion?.code || undefined,
+                shipping_fee: shippingFee || 0,
                 delivery_time: deliveryTime ? dayjs(deliveryTime).toISOString() : null,
                 order_items: orderItems.map(item => ({
-                    product_id: item.ma_san_pham,
                     product_variant_id: item.ma_bien_the,
                     quantity: item.so_luong,
-                    price: item.don_gia,
                 }))
             };
 
             await orderAPI.create(orderData);
             message.success("Tạo đơn hàng thành công!");
             setShowAddModal(false);
-            // Reset form
-            setSelectedCustomer(undefined);
-            setRecipientPhone("");
-            setRecipientAddress("");
-            setOrderItems([]);
+            resetAddOrderForm();
             fetchOrders();
         } catch (error: any) {
             console.error("Lỗi khi tạo đơn hàng:", error);
             const errorMsg = error?.response?.data?.error || error?.message || 'Lỗi khi tạo đơn hàng!';
             message.error(errorMsg);
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -381,9 +524,22 @@ const Orders = () => {
         try {
             const data = await orderAPI.getById(id);
             setDetail(data);
+            setActualShippingFeeInput(data.actual_shipping_fee ?? null);
         } catch (err) {
             console.error(err);
-            alert("Lỗi khi lấy chi tiết");
+            message.error("Lỗi khi lấy chi tiết");
+        }
+    };
+
+    const handleSaveActualShippingFee = async () => {
+        if (!detail?.id) return;
+        try {
+            await orderAPI.update(detail.id, { actual_shipping_fee: actualShippingFeeInput });
+            message.success("Đã lưu phí ship thực tế");
+            const updated = await orderAPI.getById(detail.id);
+            setDetail(updated);
+        } catch (err: any) {
+            message.error(err?.response?.data?.error || "Lỗi khi lưu phí ship thực tế");
         }
     };
 
@@ -394,17 +550,19 @@ const Orders = () => {
     });
     const totalOrders = orders.length;
 
-    const pendingOrders = orders.filter(
-        order => order.status === "pending"
-    ).length;
+    const pendingOrders = orders.filter(order => order.status === "pending").length;
+    const shippingOrders = orders.filter(order => order.status === "shipping").length;
+    const completedOrders = orders.filter(order => order.status === "completed").length;
+    const cancelledOrders = orders.filter(order => order.status === "cancelled").length;
 
-    const completedOrders = orders.filter(
-        order => order.status === "completed"
-    ).length;
+    const statCards = [
+        { label: "Tổng đơn hàng", value: totalOrders, icon: <ShoppingCartOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" },
+        { label: "Chờ xác nhận", value: pendingOrders, icon: <ClockCircleOutlined style={{ fontSize: 20, color: "#f97316" }} />, bg: "#fff7ed" },
+        { label: "Đang giao", value: shippingOrders, icon: <CarOutlined style={{ fontSize: 20, color: "#1677ff" }} />, bg: "#e6f4ff" },
+        { label: "Hoàn thành", value: completedOrders, icon: <CheckCircleOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" },
+        { label: "Đã hủy", value: cancelledOrders, icon: <CloseCircleOutlined style={{ fontSize: 20, color: "#ef4444" }} />, bg: "#fef2f2" },
+    ];
 
-    const cancelledOrders = orders.filter(
-        order => order.status === "cancelled"
-    ).length;
     return (
         <Card
         bordered={false}
@@ -413,7 +571,7 @@ const Orders = () => {
             boxShadow: "0 4px 20px rgba(0,0,0,0.06)"
         }}
         >
-        
+
 
         <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
@@ -428,7 +586,7 @@ const Orders = () => {
                         type="primary"
                         icon={<PlusOutlined />}
                         onClick={openAddModal}
-                        style= {{   
+                        style= {{
                             background: "#22aa44",
                             borderColor: "#22aa44",
                             borderRadius: 10,
@@ -440,7 +598,7 @@ const Orders = () => {
                 </Space>
             </div>
 
-            <div style={{ 
+            <div style={{
                 marginBottom: 24,
                 display: 'flex',
                 gap: 12,
@@ -453,7 +611,7 @@ const Orders = () => {
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     onPressEnter={handleSearch}
-                    style={{ 
+                    style={{
                         width: 350,
                         borderRadius: 10
                     }}
@@ -462,259 +620,62 @@ const Orders = () => {
                 <Select
                     value={selectedStatus}
                     onChange={(value) => setSelectedStatus(value)}
-                    style={{ width: 150 }}
+                    style={{ width: 170 }}
                 >
                     <Select.Option value="all">Tất cả</Select.Option>
-                    <Select.Option value="pending">Đang chờ</Select.Option>
+                    <Select.Option value="pending">Chờ xác nhận</Select.Option>
+                    <Select.Option value="shipping">Đang giao</Select.Option>
                     <Select.Option value="completed">Hoàn thành</Select.Option>
                     <Select.Option value="cancelled">Đã hủy</Select.Option>
                 </Select>
             </div>
-            {/* Thống kê đơn hàng */}
-{/* Stats Cards */}
+            {/* Stats Cards */}
 <div
   style={{
     display: "grid",
-    gridTemplateColumns: "repeat(4, 1fr)",
-    gap: 20,
+    gridTemplateColumns: "repeat(5, 1fr)",
+    gap: 16,
     marginBottom: 32,
   }}
 >
-  {/* Card 1 */}
-  <div
-    style={{
-      backgroundColor: "#fff",
-      padding: "12px 20px",
-      borderRadius: 16,
-      display: "flex",
-      alignItems: "center",
-      gap: 16,
-      border: "1px solid #f3f4f6",
-      boxShadow:
-        "0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)",
-    }}
-  >
+  {statCards.map((card) => (
     <div
+      key={card.label}
       style={{
-        width: 40,
-        height: 40,
-        borderRadius: "50%",
-        backgroundColor: "#f0fdf4",
+        backgroundColor: "#fff",
+        padding: "12px 16px",
+        borderRadius: 16,
         display: "flex",
         alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
+        gap: 12,
+        border: "1px solid #f3f4f6",
+        boxShadow: "0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)",
       }}
     >
-      <ShoppingCartOutlined
-        style={{
-          fontSize: 20,
-          color: "#16a34a",
-        }}
-      />
-    </div>
-
-    <div>
       <div
         style={{
-          color: "#6b7280",
-          fontSize: 13,
-          fontWeight: 500,
-          textTransform: "uppercase",
+          width: 40,
+          height: 40,
+          borderRadius: "50%",
+          backgroundColor: card.bg,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
         }}
       >
-        Tổng đơn hàng
+        {card.icon}
       </div>
-
-      <div
-        style={{
-          color: "#111",
-          fontSize: 24,
-          fontWeight: 700,
-          marginTop: 4,
-        }}
-      >
-        {totalOrders}
-      </div>
-    </div>
-  </div>
-
-  {/* Card 2 */}
-  <div
-    style={{
-      backgroundColor: "#fff",
-      padding: "12px 20px",
-      borderRadius: 16,
-      display: "flex",
-      alignItems: "center",
-      gap: 16,
-      border: "1px solid #f3f4f6",
-      boxShadow:
-        "0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)",
-    }}
-  >
-    <div
-      style={{
-        width: 40,
-        height: 40,
-        borderRadius: "50%",
-        backgroundColor: "#fff7ed",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-      }}
-    >
-      <ClockCircleOutlined
-        style={{
-          fontSize: 20,
-          color: "#f97316",
-        }}
-      />
-    </div>
-
-    <div>
-      <div
-        style={{
-          color: "#6b7280",
-          fontSize: 13,
-          fontWeight: 500,
-          textTransform: "uppercase",
-        }}
-      >
-        Chờ xử lý
-      </div>
-
-      <div
-        style={{
-          color: "#111",
-          fontSize: 24,
-          fontWeight: 700,
-          marginTop: 4,
-        }}
-      >
-        {pendingOrders}
+      <div>
+        <div style={{ color: "#6b7280", fontSize: 12, fontWeight: 500, textTransform: "uppercase" }}>
+          {card.label}
+        </div>
+        <div style={{ color: "#111", fontSize: 22, fontWeight: 700, marginTop: 4 }}>
+          {card.value}
+        </div>
       </div>
     </div>
-  </div>
-
-  {/* Card 3 */}
-  <div
-    style={{
-      backgroundColor: "#fff",
-      padding: "12px 20px",
-      borderRadius: 16,
-      display: "flex",
-      alignItems: "center",
-      gap: 16,
-      border: "1px solid #f3f4f6",
-      boxShadow:
-        "0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)",
-    }}
-  >
-    <div
-      style={{
-        width: 40,
-        height: 40,
-        borderRadius: "50%",
-        backgroundColor: "#f0fdf4",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-      }}
-    >
-      <CheckCircleOutlined
-        style={{
-          fontSize: 20,
-          color: "#16a34a",
-        }}
-      />
-    </div>
-
-    <div>
-      <div
-        style={{
-          color: "#6b7280",
-          fontSize: 13,
-          fontWeight: 500,
-          textTransform: "uppercase",
-        }}
-      >
-        Hoàn thành
-      </div>
-
-      <div
-        style={{
-          color: "#111",
-          fontSize: 24,
-          fontWeight: 700,
-          marginTop: 4,
-        }}
-      >
-        {completedOrders}
-      </div>
-    </div>
-  </div>
-
-  {/* Card 4 */}
-  <div
-    style={{
-      backgroundColor: "#fff",
-      padding: "12px 20px",
-      borderRadius: 16,
-      display: "flex",
-      alignItems: "center",
-      gap: 16,
-      border: "1px solid #f3f4f6",
-      boxShadow:
-        "0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)",
-    }}
-  >
-    <div
-      style={{
-        width: 40,
-        height: 40,
-        borderRadius: "50%",
-        backgroundColor: "#fef2f2",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-      }}
-    >
-      <CloseCircleOutlined
-        style={{
-          fontSize: 20,
-          color: "#ef4444",
-        }}
-      />
-    </div>
-
-    <div>
-      <div
-        style={{
-          color: "#6b7280",
-          fontSize: 13,
-          fontWeight: 500,
-          textTransform: "uppercase",
-        }}
-      >
-        Đã hủy
-      </div>
-
-      <div
-        style={{
-          color: "#111",
-          fontSize: 24,
-          fontWeight: 700,
-          marginTop: 4,
-        }}
-      >
-        {cancelledOrders}
-      </div>
-    </div>
-  </div>
+  ))}
 </div>
 
             <Table
@@ -722,18 +683,17 @@ const Orders = () => {
                 dataSource={displayedOrders}
                 rowKey="id"
                 loading={loading}
-                pagination={{ 
+                pagination={{
                     pageSize: 10,
-                    showSizeChanger: false 
+                    showSizeChanger: false
                 }}
                 bordered={false}
             />
 
             {/* Order Detail Modal */}
-            {/* Order Detail Modal */}
             <Modal
-                open={!!detail}   
-                onCancel={() => setDetail(null)}    
+                open={!!detail}
+                onCancel={() => setDetail(null)}
                 footer={null}
                 width={800}
             >
@@ -742,44 +702,28 @@ const Orders = () => {
 
                         {/* Header */}
                         <div
-                            style={{                   
-                                display: "flex",                    
-                                justifyContent: "space-between",                   
-                                alignItems: "center",         
+                            style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
                                 marginBottom: 10
                             }}
                         >
-                            <h2 style={{ margin: 0 }}>                    
+                            <h2 style={{ margin: 0 }}>
                                 Chi tiết đơn hàng
                             </h2>
 
                             <Space>
-                                <Select
-                                    value={detail.status}                        
-                                    style={{ width: 180 }}                        
-                                    onChange={async (value) => {
-                                        try {                                
-                                            await orderAPI.updateStatus(detail.id!, value);                               
-                                            message.success("Cập nhật thành công");
-                                            fetchOrders();
-                                            const updated =
-                                                await orderAPI.getById(detail.id!);
-                                            setDetail(updated);
-                                        } catch {
-                                            message.error("Lỗi cập nhật");
-                                        }
-                                    }}
-                                >
-                                    <Select.Option value="pending">
-                                        Đang chờ
-                                    </Select.Option>
-                                    <Select.Option value="completed">
-                                        Hoàn thành
-                                    </Select.Option>
-                                    <Select.Option value="cancelled">
-                                        Đã hủy
-                                    </Select.Option>
-                                </Select>
+                                {(STATUS_TRANSITIONS[detail.status || 'pending'] || []).map(opt => (
+                                    <Button
+                                        key={opt.key}
+                                        danger={opt.key === 'cancelled'}
+                                        type={opt.key === 'cancelled' ? 'default' : 'primary'}
+                                        onClick={() => opt.key === 'shipping' ? openProcessModal(detail) : handleUpdateStatus(detail.id!, opt.key)}
+                                    >
+                                        {opt.label}
+                                    </Button>
+                                ))}
                             </Space>
                         </div>
 
@@ -839,53 +783,78 @@ const Orders = () => {
                             <Card title="Thông tin khách hàng">
                                 <p>
                                     <b>Tên khách:</b>{" "}
-                                    {customers.find(
-                                        c => c.id === detail.customer_id
-                                    )?.name || "N/A"}
+                                    {detail.customer_name || customers.find(c => c.id === detail.customer_id)?.name || "Khách vãng lai"}
                                 </p>
 
                                 <p>
                                     <b>SĐT:</b>{" "}
-                                    {customers.find(
-                                        c => c.id === detail.customer_id
-                                    )?.phone || "N/A"}
+                                    {detail.customer_phone || customers.find(c => c.id === detail.customer_id)?.phone || "N/A"}
                                 </p>
 
                                 <p>
-                                    <b>Địa chỉ:</b>{" "}
+                                    <b>Địa chỉ giao hàng:</b>{" "}
                                     {detail.shipping_address}
+                                </p>
+
+                                <p>
+                                    <b>Thời gian giao:</b>{" "}
+                                    {detail.delivery_time ? new Date(detail.delivery_time).toLocaleString("vi-VN") : "Chưa xác định"}
                                 </p>
                             </Card>
 
-                            <Card title="Thông tin đơn hàng">
+                            <Card title="Thanh toán">
                                 <p>
                                     Tạm tính:
-                                    <b style={{ float: "right" }}>
-                                        {detail.total_price?.toLocaleString("vi-VN")}₫
-                                    </b>
+                                    <b style={{ float: "right" }}>{(detail.subtotal ?? 0).toLocaleString("vi-VN")}₫</b>
                                 </p>
-
+                                {!!detail.discount_amount && (
+                                    <p>
+                                        Giảm giá{detail.promotion_code ? ` (${detail.promotion_code})` : ""}:
+                                        <b style={{ float: "right", color: "#d97706" }}>-{detail.discount_amount.toLocaleString("vi-VN")}₫</b>
+                                    </p>
+                                )}
                                 <p>
                                     Phí ship:
-                                    <b style={{ float: "right" }}>
-                                        0₫
-                                    </b>
+                                    <b style={{ float: "right" }}>{(detail.shipping_fee ?? 0).toLocaleString("vi-VN")}₫</b>
                                 </p>
 
                                 <hr />
 
-                                <p
-                                    style={{
-                                        fontSize: 18,
-                                        color: "red",
-                                        fontWeight: 700
-                                    }}
-                                >
+                                <p style={{ fontSize: 18, color: "red", fontWeight: 700 }}>
                                     Tổng cộng:
-                                    <span style={{ float: "right" }}>
-                                        {detail.total_price?.toLocaleString("vi-VN")}₫
-                                    </span>
+                                    <span style={{ float: "right" }}>{detail.total_price?.toLocaleString("vi-VN")}₫</span>
                                 </p>
+
+                                <hr />
+
+                                <div style={{ marginBottom: 8 }}>
+                                    <span>Phí ship thực tế: </span>
+                                    <Space>
+                                        <InputNumber
+                                            min={0}
+                                            value={actualShippingFeeInput ?? undefined}
+                                            onChange={(v) => setActualShippingFeeInput(v)}
+                                            style={{ width: 120 }}
+                                        />
+                                        <Button size="small" onClick={handleSaveActualShippingFee}>Lưu</Button>
+                                    </Space>
+                                </div>
+
+                                {(detail.status === 'shipping' || detail.status === 'completed') && (
+                                    <>
+                                        <p style={{ color: "#6b7280" }}>
+                                            Giá vốn nguyên liệu: <b style={{ float: "right" }}>{(detail.total_cost ?? 0).toLocaleString("vi-VN")}₫</b>
+                                        </p>
+                                        <p style={{ color: "#6b7280" }}>
+                                            Chi phí vật tư: <b style={{ float: "right" }}>{(detail.total_expense ?? 0).toLocaleString("vi-VN")}₫</b>
+                                        </p>
+                                    </>
+                                )}
+                                {detail.status === 'completed' && (
+                                    <p style={{ color: "#6b7280" }}>
+                                        Lợi nhuận: <b style={{ float: "right", color: "#16a34a" }}>{(detail.profit ?? 0).toLocaleString("vi-VN")}₫</b>
+                                    </p>
+                                )}
                             </Card>
                         </div>
 
@@ -955,6 +924,82 @@ const Orders = () => {
             )}
         </Modal>
 
+            {/* Process Order Modal - pending -> shipping: deduct stock, record shipping fee + packaging materials used */}
+            <Modal
+                title={`Xác nhận xử lý đơn ${processingOrder?.order_code || ''}`}
+                open={!!processingOrder}
+                onCancel={() => setProcessingOrder(null)}
+                onOk={handleConfirmProcess}
+                okText="Xác nhận & trừ kho"
+                confirmLoading={processSubmitting}
+                width={650}
+            >
+                <p style={{ color: '#6b7280' }}>
+                    Xác nhận sẽ trừ kho nguyên liệu / túi đóng gói theo công thức sản phẩm. Đồng thời ghi nhận phí ship thực tế và vật tư đóng gói đã dùng để tính chi phí và lợi nhuận cho đơn hàng này.
+                </p>
+
+                <Form layout="vertical">
+                    <Form.Item label="Phí ship thực tế (không bắt buộc)">
+                        <InputNumber
+                            min={0}
+                            value={processActualShippingFee ?? undefined}
+                            onChange={(v) => setProcessActualShippingFee(v ?? null)}
+                            style={{ width: '100%' }}
+                        />
+                    </Form.Item>
+
+                    <div style={{ border: '1px solid #d9d9d9', padding: 16, borderRadius: 6 }}>
+                        <h4>Vật tư đóng gói đã sử dụng</h4>
+                        {processMaterialLines.map((line, index) => (
+                            <div key={index} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                                <span style={{ flex: 1 }}>{line.name}</span>
+                                <InputNumber
+                                    min={0.01}
+                                    value={line.quantity}
+                                    onChange={(v) => {
+                                        const newLines = [...processMaterialLines];
+                                        newLines[index].quantity = v || 1;
+                                        setProcessMaterialLines(newLines);
+                                    }}
+                                    style={{ width: 100 }}
+                                />
+                                <span>{line.unit_symbol}</span>
+                                <Button
+                                    type="link"
+                                    danger
+                                    onClick={() => setProcessMaterialLines(processMaterialLines.filter((_, i) => i !== index))}
+                                >
+                                    Xóa
+                                </Button>
+                            </div>
+                        ))}
+                        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                            <Select
+                                placeholder="Chọn vật tư"
+                                style={{ flex: 1 }}
+                                value={processSelectedMaterial}
+                                showSearch
+                                optionFilterProp="children"
+                                onChange={(v) => setProcessSelectedMaterial(v)}
+                            >
+                                {packagingMaterials.map((m) => (
+                                    <Select.Option key={m.id} value={m.id}>
+                                        {m.name} (còn {m.stock_quantity} {m.unit_symbol})
+                                    </Select.Option>
+                                ))}
+                            </Select>
+                            <InputNumber
+                                min={0.01}
+                                value={processSelectedQty}
+                                onChange={(v) => setProcessSelectedQty(v || 1)}
+                                style={{ width: 100 }}
+                            />
+                            <Button onClick={addProcessMaterialLine}>Thêm</Button>
+                        </div>
+                    </div>
+                </Form>
+            </Modal>
+
             {/* Add Order Modal */}
             <Modal
                 title="Thêm đơn hàng mới"
@@ -964,53 +1009,73 @@ const Orders = () => {
                 width={800}
             >
                 <Form onFinish={handleAddOrderSubmit} layout="vertical">
-                    <Form.Item
-                        label="Chọn khách hàng"
-                        name="customer_id"
-                    >
-                        <Select
-                            value={selectedCustomer}
-                            onChange={(value) => {
-                                setSelectedCustomer(value);
-                                // Tự động điền số điện thoại khi chọn khách
-                                const customer = customers.find(c => c.id === value);
-                                if (customer) {
-                                    setRecipientPhone(customer.phone || "");
-                                }
-                            }}
-                            placeholder="Chọn khách hàng (không bắt buộc)"
-                            allowClear
-                            showSearch
-                            optionFilterProp="children"
+                    <Form.Item label="Khách hàng">
+                        <Radio.Group
+                            value={customerMode}
+                            onChange={(e) => setCustomerMode(e.target.value)}
+                            style={{ marginBottom: 12 }}
                         >
-                            {customers.map((customer) => (
-                                <Select.Option key={customer.id} value={customer.id}>
-                                    {customer.name} - {customer.phone}
-                                </Select.Option>
-                            ))}
-                        </Select>
+                            <Radio.Button value="existing">Khách cũ</Radio.Button>
+                            <Radio.Button value="new">Khách mới</Radio.Button>
+                        </Radio.Group>
+
+                        {customerMode === 'existing' ? (
+                            <Select
+                                value={selectedCustomer}
+                                onChange={(value) => {
+                                    setSelectedCustomer(value);
+                                    const customer = customers.find(c => c.id === value);
+                                    if (customer) {
+                                        setRecipientPhone(customer.phone || "");
+                                        if (!recipientAddress.trim()) {
+                                            setRecipientAddress(customer.address || "");
+                                        }
+                                    }
+                                }}
+                                placeholder="Chọn khách hàng (không bắt buộc)"
+                                allowClear
+                                showSearch
+                                optionFilterProp="children"
+                                style={{ width: '100%' }}
+                            >
+                                {customers.map((customer) => (
+                                    <Select.Option key={customer.id} value={customer.id}>
+                                        {customer.name} - {customer.phone}
+                                    </Select.Option>
+                                ))}
+                            </Select>
+                        ) : (
+                            <div style={{ display: 'flex', gap: 8 }}>
+                                <Input
+                                    placeholder="Tên khách hàng"
+                                    value={newCustomerName}
+                                    onChange={(e) => setNewCustomerName(e.target.value)}
+                                />
+                                <Input
+                                    placeholder="Số điện thoại"
+                                    value={recipientPhone}
+                                    onChange={(e) => setRecipientPhone(e.target.value)}
+                                />
+                            </div>
+                        )}
                     </Form.Item>
 
-                    <Form.Item
-                        label="Số điện thoại khách"
-                        name="phone"
-                    >
-                        <Input
-                            value={recipientPhone}
-                            onChange={(e) => setRecipientPhone(e.target.value)}
-                            placeholder="Số điện thoại"
-                        />
-                    </Form.Item>
+                    {customerMode === 'existing' && (
+                        <Form.Item label="Số điện thoại khách">
+                            <Input
+                                value={recipientPhone}
+                                onChange={(e) => setRecipientPhone(e.target.value)}
+                                placeholder="Số điện thoại"
+                            />
+                        </Form.Item>
+                    )}
 
-                    <Form.Item
-                        label="Thời gian giao"
-                        name="delivery_time"
-                    >
+                    <Form.Item label="Thời gian giao (không bắt buộc)">
                         <DatePicker
                             showTime
                             format="YYYY-MM-DD HH:mm:ss"
                             value={deliveryTime ? dayjs(deliveryTime) : null}
-                            onChange={(date, dateString) => setDeliveryTime(dateString)}
+                            onChange={(date, dateString) => setDeliveryTime(dateString as string)}
                             placeholder="Chọn thời gian giao"
                             style={{ width: '100%' }}
                         />
@@ -1018,14 +1083,13 @@ const Orders = () => {
 
                     <Form.Item
                         label="Địa chỉ giao"
-                        name="address"
-                        rules={[{ required: true, message: 'Vui lòng nhập địa chỉ giao' }]}
+                        required
                     >
                         <Input.TextArea
                             value={recipientAddress}
                             onChange={(e) => setRecipientAddress(e.target.value)}
                             placeholder="Địa chỉ giao hàng"
-                            rows={3}
+                            rows={2}
                         />
                     </Form.Item>
 
@@ -1037,11 +1101,7 @@ const Orders = () => {
                                 <InputNumber
                                     min={1}
                                     value={item.so_luong}
-                                    onChange={(value) => {
-                                        const newItems = [...orderItems];
-                                        newItems[index].so_luong = value || 1;
-                                        setOrderItems(newItems);
-                                    }}
+                                    onChange={(value) => updateOrderItemQty(index, value || 1)}
                                     style={{ width: '80px' }}
                                 />
                                 <span>x {item.don_gia.toLocaleString("vi-VN")}₫</span>
@@ -1049,9 +1109,7 @@ const Orders = () => {
                                 <Button
                                     type="link"
                                     danger
-                                    onClick={() => {
-                                        setOrderItems(orderItems.filter((_, i) => i !== index));
-                                    }}
+                                    onClick={() => removeOrderItem(index)}
                                 >
                                     Xóa
                                 </Button>
@@ -1107,15 +1165,16 @@ const Orders = () => {
                                                         ? { ...item, so_luong: item.so_luong + 1 }
                                                         : item
                                                 ));
+                                                setAppliedPromotion(null);
                                             } else {
-                                                setOrderItems([...orderItems, {
+                                                addOrderItem({
                                                     ma_san_pham: selectedProduct,
                                                     ten_san_pham: product.name,
                                                     ma_bien_the: selectedVariant,
                                                     ten_bien_the: variant.name,
                                                     so_luong: 1,
                                                     don_gia: variant.price
-                                                }]);
+                                                });
                                             }
                                             setSelectedProduct(undefined);
                                             setSelectedVariant(undefined);
@@ -1145,12 +1204,45 @@ const Orders = () => {
                         })()}
                     </div>
 
-                    <div style={{ textAlign: 'right', fontSize: '18px', fontWeight: 'bold', marginBottom: '16px' }}>
-                        Tổng tiền: {orderItems.reduce((total, item) => total + (item.so_luong * item.don_gia), 0).toLocaleString("vi-VN")}₫
+                    <div style={{ border: '1px solid #d9d9d9', padding: '16px', marginBottom: '16px', borderRadius: '6px' }}>
+                        <h4>Mã khuyến mại</h4>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                            <Input
+                                placeholder="Nhập mã khuyến mại (không bắt buộc)"
+                                value={promotionCodeInput}
+                                onChange={(e) => { setPromotionCodeInput(e.target.value); setAppliedPromotion(null); }}
+                                style={{ flex: 1 }}
+                            />
+                            <Button onClick={handleApplyPromotion} loading={promotionChecking}>Áp dụng</Button>
+                        </div>
+                        {appliedPromotion && (
+                            <div style={{ marginTop: 8, color: '#16a34a' }}>
+                                ✓ Đã áp dụng mã {appliedPromotion.code}, giảm {appliedPromotion.discount_amount.toLocaleString("vi-VN")}₫
+                            </div>
+                        )}
                     </div>
 
+                    <Form.Item label="Phí ship (không bắt buộc)">
+                        <InputNumber
+                            min={0}
+                            value={shippingFee}
+                            onChange={(v) => setShippingFee(v || 0)}
+                            style={{ width: '100%' }}
+                        />
+                    </Form.Item>
+
+                    <Card size="small" style={{ marginBottom: 16, background: '#fafafa' }}>
+                        <p>Tạm tính: <b style={{ float: 'right' }}>{orderSubtotal.toLocaleString("vi-VN")}₫</b></p>
+                        {orderDiscount > 0 && (
+                            <p>Giảm giá: <b style={{ float: 'right', color: '#d97706' }}>-{orderDiscount.toLocaleString("vi-VN")}₫</b></p>
+                        )}
+                        <p>Phí ship: <b style={{ float: 'right' }}>{(shippingFee || 0).toLocaleString("vi-VN")}₫</b></p>
+                        <hr />
+                        <p style={{ fontSize: 18, fontWeight: 'bold' }}>Tổng tiền: <span style={{ float: 'right' }}>{orderTotal.toLocaleString("vi-VN")}₫</span></p>
+                    </Card>
+
                     <Form.Item>
-                        <Button type="primary" htmlType="submit" loading={loading}>
+                        <Button type="primary" htmlType="submit" loading={submitting}>
                             Tạo đơn hàng
                         </Button>
                     </Form.Item>

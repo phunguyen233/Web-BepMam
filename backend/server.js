@@ -25,8 +25,10 @@ const recipeIngredientsRoutes = require('./routes/recipeIngredients');
 const inventoryImportsRoutes = require('./routes/inventoryImports');
 const inventoryLogsRoutes = require('./routes/inventoryLogs');
 const packagingBatchesRoutes = require('./routes/packagingBatches');
+const ingredientPackagingBatchesRoutes = require('./routes/ingredientPackagingBatches');
 const packagingMaterialImportsRoutes = require('./routes/packagingMaterialImports');
 const packagingMaterialLogsRoutes = require('./routes/packagingMaterialLogs');
+const promotionsRoutes = require('./routes/promotions');
 const reportsRoutes = require('./routes/reports');
 const paymentRoutes = require('./routes/payment');
 const adminRoutes = require('./routes/admin');
@@ -72,8 +74,10 @@ app.use('/api/recipe-ingredients', verifyAdminToken, recipeIngredientsRoutes);
 app.use('/api/inventory-imports', verifyAdminToken, inventoryImportsRoutes);
 app.use('/api/inventory-logs', verifyAdminToken, inventoryLogsRoutes);
 app.use('/api/packaging-batches', verifyAdminToken, packagingBatchesRoutes);
+app.use('/api/ingredient-packaging-batches', verifyAdminToken, ingredientPackagingBatchesRoutes);
 app.use('/api/packaging-material-imports', verifyAdminToken, packagingMaterialImportsRoutes);
 app.use('/api/packaging-material-logs', verifyAdminToken, packagingMaterialLogsRoutes);
+app.use('/api/promotions', verifyAdminToken, promotionsRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Resource not found' });

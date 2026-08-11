@@ -10,8 +10,9 @@ import { productVariantAPI } from "../api/productVariantAPI";
 import { packagingBatchAPI } from "../api/packagingBatchAPI";
 import { packagingMaterialAPI, PackagingMaterial } from "../api/packagingMaterialAPI";
 import { packagingMaterialImportAPI, PackagingMaterialImport } from "../api/packagingMaterialImportAPI";
+import { ingredientPackagingBatchAPI } from "../api/ingredientPackagingBatchAPI";
 import { ProductVariant } from "../types/Product";
-import { PackagingBatch, PackagingPlan } from "../types/Packaging";
+import { PackagingBatch, PackagingPlan, IngredientPackagingBatch } from "../types/Packaging";
 
 const { Option, OptGroup } = Select;
 
@@ -57,6 +58,13 @@ const Inventory: React.FC = () => {
   const [packPreview, setPackPreview] = useState<PackagingPlan | null>(null);
   const [packPreviewLoading, setPackPreviewLoading] = useState(false);
   const [packSubmitting, setPackSubmitting] = useState(false);
+
+  // Đóng gói theo nguyên liệu
+  const [ingredientPackagingBatches, setIngredientPackagingBatches] = useState<IngredientPackagingBatch[]>([]);
+  const [expandedIngredientPackagingRowKeys, setExpandedIngredientPackagingRowKeys] = useState<React.Key[]>([]);
+  const [showIngredientPackModal, setShowIngredientPackModal] = useState(false);
+  const [ingredientPackForm] = Form.useForm();
+  const [ingredientPackSubmitting, setIngredientPackSubmitting] = useState(false);
 
   // Nhập kho nguyên liệu vật tư
   const [materials, setMaterials] = useState<PackagingMaterial[]>([]);
@@ -246,7 +254,7 @@ const Inventory: React.FC = () => {
 
   const fetchData = async () => {
     try {
-      const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData, materialsData, materialImportsData] = await Promise.all([
+      const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData, materialsData, materialImportsData, ingredientPackagingData] = await Promise.all([
         inventoryImportAPI.getAll(),
         ingredientAPI.getAll(),
         unitAPI.getAll(),
@@ -255,6 +263,7 @@ const Inventory: React.FC = () => {
         packagingBatchAPI.getAll().catch(() => []),
         packagingMaterialAPI.getAll().catch(() => []),
         packagingMaterialImportAPI.getAll().catch(() => []),
+        ingredientPackagingBatchAPI.getAll().catch(() => []),
       ]);
       setImports(importsData || []);
       setIngredients(ingredientsData || []);
@@ -264,6 +273,7 @@ const Inventory: React.FC = () => {
       setPackagingBatches(packagingData || []);
       setMaterials(materialsData || []);
       setMaterialImports((materialImportsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
+      setIngredientPackagingBatches(ingredientPackagingData || []);
     } catch (err) {
       console.error("Error fetching data:", err);
     }
@@ -453,6 +463,74 @@ const Inventory: React.FC = () => {
     }
   };
 
+  const handleOpenIngredientPackModal = () => {
+    ingredientPackForm.resetFields();
+    setShowIngredientPackModal(true);
+  };
+
+  const handleCreateIngredientPackagingBatch = async (values: any) => {
+    try {
+      setIngredientPackSubmitting(true);
+      await ingredientPackagingBatchAPI.create({
+        ingredient_id: values.ingredient_id,
+        quantity: Number(values.quantity),
+        quantity_per_pack: Number(values.quantity_per_pack),
+        unit_id: values.unit_id,
+      });
+      message.success("Đóng gói nguyên liệu thành công!");
+      setShowIngredientPackModal(false);
+      await fetchData();
+    } catch (err: any) {
+      const backendMessage = err?.response?.data?.error;
+      const insufficient = err?.response?.data?.insufficient;
+      if (insufficient?.length) {
+        message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity})`);
+      } else {
+        message.error(backendMessage || "Lỗi khi đóng gói nguyên liệu");
+      }
+    } finally {
+      setIngredientPackSubmitting(false);
+    }
+  };
+
+  const handleDeleteIngredientPackagingBatch = async (batch: IngredientPackagingBatch) => {
+    try {
+      await ingredientPackagingBatchAPI.delete(batch.id);
+      message.success("Đã xóa lô đóng gói nguyên liệu!");
+      await fetchData();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || "Lỗi khi xóa lô đóng gói nguyên liệu");
+    }
+  };
+
+  // Group ingredient packaging batches by ingredient for the summary table
+  const ingredientPackagingSummary = Object.values(
+    ingredientPackagingBatches.reduce((acc: Record<number, { batch: IngredientPackagingBatch; batches: IngredientPackagingBatch[] }>, batch) => {
+      if (!acc[batch.ingredient_id]) {
+        acc[batch.ingredient_id] = { batch, batches: [] };
+      }
+      acc[batch.ingredient_id].batches.push(batch);
+      return acc;
+    }, {})
+  ).map(({ batch, batches }) => {
+    const totalPackaged = batches.reduce((s, b) => s + b.quantity, 0);
+    const remaining = batches.filter(b => b.status === 'active').reduce((s, b) => s + b.remaining_quantity, 0);
+    const used = totalPackaged - remaining;
+    const latestBatch = batches[0]; // already sorted created_at DESC from backend
+    return {
+      key: batch.ingredient_id,
+      ingredient_id: batch.ingredient_id,
+      ingredient_name: batch.ingredient_name,
+      totalPackaged,
+      remaining,
+      used,
+      latestUnitCost: latestBatch?.unit_cost || 0,
+      latestPerPack: latestBatch?.quantity_per_pack || 0,
+      unitSymbol: latestBatch?.unit_symbol,
+      batches,
+    };
+  });
+
   // Group packaging batches by variant for the summary table
   const packagingSummary = Object.values(
     packagingBatches.reduce((acc: Record<number, { variant: PackagingBatch; batches: PackagingBatch[] }>, batch) => {
@@ -618,6 +696,13 @@ const Inventory: React.FC = () => {
             key: "packaging",
             label: "Kho đóng gói",
             children: (
+              <Tabs
+                defaultActiveKey="by-dish"
+                items={[
+                  {
+                    key: "by-dish",
+                    label: "Đóng gói theo món",
+                    children: (
               <>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
                   <Button
@@ -733,6 +818,140 @@ const Inventory: React.FC = () => {
                   }}
                 />
               </>
+                    ),
+                  },
+                  {
+                    key: "by-ingredient",
+                    label: "Đóng gói theo nguyên liệu",
+                    children: (
+                      <>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+                          <Button
+                            type="primary"
+                            icon={<InboxOutlined />}
+                            onClick={handleOpenIngredientPackModal}
+                          >
+                            Đóng gói nguyên liệu
+                          </Button>
+                        </div>
+                        <Table
+                          rowKey="key"
+                          dataSource={ingredientPackagingSummary}
+                          loading={loading}
+                          pagination={false}
+                          locale={{ emptyText: "Chưa có gói nguyên liệu nào" }}
+                          columns={[
+                            {
+                              title: 'Nguyên liệu',
+                              dataIndex: 'ingredient_name',
+                              key: 'ingredient_name',
+                              render: (v: string) => <span style={{ fontWeight: 600 }}>{v}</span>,
+                            },
+                            { title: 'Tổng gói', dataIndex: 'totalPackaged', key: 'totalPackaged' },
+                            {
+                              title: 'Có sẵn',
+                              dataIndex: 'remaining',
+                              key: 'remaining',
+                              render: (v: number) => (
+                                <span style={{ fontWeight: 700, color: v > 0 ? '#16a34a' : '#ef4444' }}>
+                                  {v > 0 ? `🟢 ${v}` : '🔴 Hết gói'}
+                                </span>
+                              ),
+                            },
+                            { title: 'Đã dùng', dataIndex: 'used', key: 'used' },
+                            {
+                              title: 'Định lượng/gói',
+                              key: 'per_pack',
+                              render: (_: any, record: any) => `${record.latestPerPack} ${record.unitSymbol || ''}`,
+                            },
+                            {
+                              title: 'Giá vốn/gói gần nhất',
+                              dataIndex: 'latestUnitCost',
+                              key: 'latestUnitCost',
+                              render: (v: number) => `${(v || 0).toLocaleString('vi-VN')}đ`,
+                            },
+                          ]}
+                          expandable={{
+                            expandedRowKeys: expandedIngredientPackagingRowKeys,
+                            onExpandedRowsChange: (keys) => setExpandedIngredientPackagingRowKeys(Array.from(keys)),
+                            expandIcon: ({ expanded, onExpand, record }) => (
+                              <Button
+                                type="text"
+                                size="small"
+                                icon={expanded ? <MinusOutlined /> : <PlusOutlined />}
+                                onClick={(e) => { e.stopPropagation(); onExpand(record, e); }}
+                                style={{ color: '#16a34a', padding: 0, width: 24, height: 24 }}
+                              />
+                            ),
+                            expandedRowRender: (record: any) => (
+                              <Table
+                                size="small"
+                                rowKey="id"
+                                pagination={false}
+                                dataSource={record.batches}
+                                columns={[
+                                  { title: 'Mã lô', dataIndex: 'batch_code', key: 'batch_code' },
+                                  {
+                                    title: 'Ngày đóng',
+                                    dataIndex: 'packaged_at',
+                                    key: 'packaged_at',
+                                    render: (d: string) => d ? new Date(d).toLocaleString('vi-VN') : '—',
+                                  },
+                                  {
+                                    title: 'Định lượng/gói',
+                                    key: 'per_pack',
+                                    render: (_: any, b: IngredientPackagingBatch) => `${b.quantity_per_pack} ${b.unit_symbol || ''}`,
+                                  },
+                                  { title: 'Số lượng', dataIndex: 'quantity', key: 'quantity' },
+                                  { title: 'Còn lại', dataIndex: 'remaining_quantity', key: 'remaining_quantity' },
+                                  {
+                                    title: 'Giá vốn/gói',
+                                    dataIndex: 'unit_cost',
+                                    key: 'unit_cost',
+                                    render: (v: number) => `${(v || 0).toLocaleString('vi-VN')}đ`,
+                                  },
+                                  {
+                                    title: 'Trạng thái',
+                                    dataIndex: 'status',
+                                    key: 'status',
+                                    render: (s: string) => {
+                                      const cfg = PACKAGING_STATUS_LABELS[s] || { text: s, color: 'default' };
+                                      return <Tag color={cfg.color}>{cfg.text}</Tag>;
+                                    },
+                                  },
+                                  {
+                                    title: '',
+                                    key: 'action',
+                                    align: 'right' as const,
+                                    render: (_: any, batch: IngredientPackagingBatch) => (
+                                      <Button
+                                        size="small"
+                                        danger
+                                        icon={<DeleteOutlined style={{ fontSize: 12 }} />}
+                                        disabled={batch.remaining_quantity !== batch.quantity}
+                                        title={batch.remaining_quantity !== batch.quantity ? 'Đã có đơn hàng dùng lô này' : 'Xóa lô'}
+                                        onClick={() => {
+                                          Modal.confirm({
+                                            title: 'Xác nhận xóa lô đóng gói',
+                                            content: `Xóa lô ${batch.batch_code}? Nguyên liệu đã dùng sẽ được hoàn lại kho.`,
+                                            okText: 'Xóa',
+                                            cancelText: 'Hủy',
+                                            onOk: () => handleDeleteIngredientPackagingBatch(batch),
+                                          });
+                                        }}
+                                      />
+                                    ),
+                                  },
+                                ]}
+                              />
+                            ),
+                          }}
+                        />
+                      </>
+                    ),
+                  },
+                ]}
+              />
             ),
           },
         ]}
@@ -1010,6 +1229,52 @@ const Inventory: React.FC = () => {
               loading={packSubmitting}
               disabled={!!packPreview && !packPreview.sufficient}
             >
+              Xác nhận đóng gói
+            </Button>
+          </div>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Đóng gói nguyên liệu"
+        open={showIngredientPackModal}
+        onCancel={() => setShowIngredientPackModal(false)}
+        footer={null}
+        destroyOnClose
+        width={480}
+      >
+        <Form form={ingredientPackForm} layout="vertical" onFinish={handleCreateIngredientPackagingBatch}>
+          <Form.Item label="Nguyên liệu" name="ingredient_id" rules={[{ required: true, message: 'Vui lòng chọn nguyên liệu' }]}>
+            <Select placeholder="Chọn nguyên liệu" showSearch optionFilterProp="children">
+              {ingredients.map(ing => (
+                <Select.Option key={ing.id} value={ing.id}>
+                  {ing.name} (tồn: {ing.stock_quantity})
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item label="Định lượng mỗi gói" name="quantity_per_pack" rules={[{ required: true, message: 'Vui lòng nhập định lượng mỗi gói' }]}>
+            <InputNumber min={0.01} step={0.01} style={{ width: '100%' }} placeholder="Ví dụ: 100" />
+          </Form.Item>
+
+          <Form.Item label="Đơn vị" name="unit_id" rules={[{ required: true, message: 'Vui lòng chọn đơn vị' }]}>
+            <Select placeholder="Chọn đơn vị">
+              {units.map(unit => (
+                <Select.Option key={unit.id} value={unit.id}>
+                  {unit.symbol}
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item label="Số lượng gói" name="quantity" rules={[{ required: true, message: 'Vui lòng nhập số lượng gói' }]}>
+            <InputNumber min={1} step={1} style={{ width: '100%' }} placeholder="Ví dụ: 5" />
+          </Form.Item>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, paddingTop: 8, borderTop: '1px solid #f3f4f6' }}>
+            <Button onClick={() => setShowIngredientPackModal(false)}>Hủy</Button>
+            <Button type="primary" htmlType="submit" loading={ingredientPackSubmitting}>
               Xác nhận đóng gói
             </Button>
           </div>

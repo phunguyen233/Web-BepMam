@@ -146,7 +146,8 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
     return { cost_price: bagCost };
   }
 
-  // Cover the shortfall from raw ingredients via the variant's recipe
+  // Cover the shortfall via the variant's recipe: for each ingredient, try pre-packaged
+  // ingredient batches (FIFO, whole packs only) first, then fall back to raw ingredient stock.
   const plan = await computeBatchIngredientPlan(client, { product_variant_id, shop_id, quantity: stillNeeded });
 
   if (!plan.hasRecipe) {
@@ -154,37 +155,83 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
     return { cost_price: bagCost };
   }
 
-  if (!plan.sufficient) {
-    const err = new Error('Kho không đủ nguyên liệu để lên đơn hàng');
-    err.status = 400;
-    err.insufficient = plan.items
-      .filter((i) => !i.sufficient)
-      .map((i) => ({
-        ingredient_id: i.ingredient_id,
-        ingredient_name: i.ingredient_name,
-        needed_quantity: i.needed_total,
-        stock_quantity: i.stock_quantity,
-      }));
-    throw err;
-  }
+  let ingredientCost = 0;
+  const insufficient = [];
 
   for (const item of plan.items) {
     if (item.needed_total <= 0) continue;
-    await client.query(
-      'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
-      [item.needed_total, item.ingredient_id, shop_id]
-    );
-    await client.query(
-      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, 'export', $2, $3, $4)`,
-      [item.ingredient_id, item.needed_total, `Trừ kho do đơn hàng ${order_code}`, shop_id]
-    );
-  }
-  // plan.unitCost is the cost of ONE bag's worth of ingredients; the plan was computed
-  // for exactly `stillNeeded` bags, so the raw-sourced cost for this shortfall is:
-  const rawCost = plan.unitCost * stillNeeded;
+    let remaining = item.needed_total;
 
-  return { cost_price: bagCost + rawCost };
+    // Tier: pre-packaged ingredient batches (đóng gói theo nguyên liệu), FIFO, whole packs only
+    const ipBatches = await client.query(
+      `SELECT * FROM ingredient_packaging_batches
+       WHERE ingredient_id = $1 AND shop_id = $2
+         AND status = 'active' AND remaining_quantity > 0
+       ORDER BY packaged_at ASC
+       FOR UPDATE`,
+      [item.ingredient_id, shop_id]
+    );
+
+    for (const ipBatch of ipBatches.rows) {
+      if (remaining <= 0) break;
+      const perPack = Number(ipBatch.quantity_per_pack);
+      if (perPack <= 0) continue;
+      const packsToUse = Math.min(ipBatch.remaining_quantity, Math.floor(remaining / perPack));
+      if (packsToUse <= 0) continue;
+
+      await client.query(
+        'UPDATE ingredient_packaging_batches SET remaining_quantity = remaining_quantity - $1 WHERE id = $2',
+        [packsToUse, ipBatch.id]
+      );
+      await client.query(
+        `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id)
+         VALUES ($1, $2, 'export', $3, $4, $5)`,
+        [ipBatch.id, order_id, packsToUse, `Xuất gói nguyên liệu cho đơn ${order_code}`, shop_id]
+      );
+
+      ingredientCost += packsToUse * Number(ipBatch.unit_cost);
+      remaining -= packsToUse * perPack;
+    }
+
+    // Tier: raw ingredient stock (kho nguyên liệu chế biến gốc) for whatever's left
+    if (remaining > 0) {
+      const freshStock = await client.query(
+        'SELECT stock_quantity, avg_price FROM ingredients WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+        [item.ingredient_id, shop_id]
+      );
+      const stockRow = freshStock.rows[0];
+
+      if (Number(stockRow.stock_quantity) < remaining) {
+        insufficient.push({
+          ingredient_id: item.ingredient_id,
+          ingredient_name: item.ingredient_name,
+          needed_quantity: remaining,
+          stock_quantity: Number(stockRow.stock_quantity),
+        });
+        continue;
+      }
+
+      await client.query(
+        'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
+        [remaining, item.ingredient_id, shop_id]
+      );
+      await client.query(
+        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
+         VALUES ($1, 'export', $2, $3, $4)`,
+        [item.ingredient_id, remaining, `Trừ kho do đơn hàng ${order_code}`, shop_id]
+      );
+      ingredientCost += remaining * Number(stockRow.avg_price || 0);
+    }
+  }
+
+  if (insufficient.length > 0) {
+    const err = new Error('Kho không đủ nguyên liệu để lên đơn hàng');
+    err.status = 400;
+    err.insufficient = insufficient;
+    throw err;
+  }
+
+  return { cost_price: bagCost + ingredientCost };
 };
 
 module.exports = {

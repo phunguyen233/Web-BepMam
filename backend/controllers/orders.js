@@ -1,6 +1,8 @@
 const db = require('../config/db');
 const { getIo } = require('../utils/socket');
 const { allocateInventoryForOrderItem } = require('../utils/inventoryAllocation');
+const { priceOrderItems } = require('../utils/orderPricing');
+const { validateAndApplyPromotion } = require('../utils/promotions');
 
 const getCustomerIdForUser = async (userId, shop_id) => {
   const result = await db.query(
@@ -62,7 +64,7 @@ exports.getAllOrders = async (req, res, next) => {
         return { ...order, order_items: itemsResult.rows };
       })
     );
-    
+
     res.json(ordersWithItems);
   } catch (error) {
     next(error);
@@ -126,26 +128,39 @@ exports.getOrderById = async (req, res, next) => {
 exports.createOrder = async (req, res, next) => {
   const client = await db.pool.connect();
   try {
-    const { customer_id, shipping_address, total_price, status, order_items, items, delivery_time } = req.body;
+    const { customer_id, shipping_address, promotion_code, shipping_fee, delivery_time, order_items, items } = req.body;
     const shop_id = req.user.shop_id;
 
-    // Validate required fields
     if (!shipping_address) {
       return res.status(400).json({ error: 'Địa chỉ giao hàng là bắt buộc' });
     }
-    if (!total_price || total_price < 0) {
-      return res.status(400).json({ error: 'Tổng tiền không hợp lệ' });
-    }
+
+    const orderItemsToInsert = order_items || items || [];
 
     // Generate order_code
     const codeQuery = `SELECT COALESCE(MAX(CAST(SUBSTRING(order_code FROM 3) AS INTEGER)), 0) + 1 AS next_number
                        FROM orders WHERE shop_id = $1 AND order_code LIKE 'DH%'`;
     const codeResult = await client.query(codeQuery, [shop_id]);
-    const nextNumber = codeResult.rows[0].next_number;
-    const order_code = 'DH' + nextNumber.toString();
+    const order_code = 'DH' + codeResult.rows[0].next_number.toString();
 
-    // Use transaction to create order and order items
     await client.query('BEGIN');
+
+    // Price every line from product_variants.price - never trust a client-supplied price.
+    const { items: pricedItems, subtotal } = await priceOrderItems(client, { shop_id, order_items: orderItemsToInsert });
+
+    let discount_amount = 0;
+    let promotion_id = null;
+    let appliedPromotionCode = null;
+    if (promotion_code) {
+      const applied = await validateAndApplyPromotion(client, { code: promotion_code, shop_id, subtotal });
+      discount_amount = applied.discount_amount;
+      promotion_id = applied.promotion_id;
+      appliedPromotionCode = applied.promotion_code;
+      await client.query('UPDATE promotions SET used_count = used_count + 1 WHERE id = $1', [promotion_id]);
+    }
+
+    const validShippingFee = Number(shipping_fee) || 0;
+    const total_price = subtotal - discount_amount + validShippingFee;
 
     // Handle customer_id - use null if not provided or invalid
     const validCustomerId = customer_id && !isNaN(customer_id) ? customer_id : null;
@@ -153,39 +168,26 @@ exports.createOrder = async (req, res, next) => {
     // Handle delivery_time - use null if not provided
     const validDeliveryTime = delivery_time || null;
 
+    // Stock is NOT deducted here - it's deducted on the pending -> shipping transition
+    // (see changeOrderStatus below), so a pending order cancelled right away needs no reversal.
     const orderResult = await client.query(
-      'INSERT INTO orders (customer_id, shipping_address, total_price, status, shop_id, order_code, delivery_time) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
-      [validCustomerId, shipping_address, total_price || 0, status || 'pending', shop_id, order_code, validDeliveryTime]
+      `INSERT INTO orders
+        (customer_id, shipping_address, subtotal, discount_amount, shipping_fee, total_price,
+         status, shop_id, order_code, delivery_time, promotion_id, promotion_code)
+       VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10,$11) RETURNING *`,
+      [validCustomerId, shipping_address, subtotal, discount_amount, validShippingFee, total_price,
+       shop_id, order_code, validDeliveryTime, promotion_id, appliedPromotionCode]
     );
     const newOrder = orderResult.rows[0];
 
-    // Insert order items (support both 'order_items' and 'items' field names)
-    // Each item's inventory (packaging bags first FIFO, then raw ingredients via recipe
-    // for any shortfall) is allocated right here at creation time, and its cost is frozen.
-    const orderItemsToInsert = order_items || items || [];
     const insertedItems = [];
-    if (orderItemsToInsert.length > 0) {
-      for (const item of orderItemsToInsert) {
-        const productVariantId = item.product_variant_id || item.ma_bien_the;
-        if (!productVariantId) {
-          throw Object.assign(new Error('Vui lòng chọn biến thể sản phẩm cho từng món trong đơn hàng'), { status: 400 });
-        }
-        const quantity = item.quantity || item.so_luong;
-
-        const { cost_price } = await allocateInventoryForOrderItem(client, {
-          product_variant_id: productVariantId,
-          quantity,
-          shop_id,
-          order_id: newOrder.id,
-          order_code,
-        });
-
-        const itemResult = await client.query(
-          'INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-          [newOrder.id, item.product_id || item.ma_san_pham, productVariantId, quantity, item.price || item.don_gia, cost_price]
-        );
-        insertedItems.push(itemResult.rows[0]);
-      }
+    for (const item of pricedItems) {
+      const itemResult = await client.query(
+        `INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price, subtotal)
+         VALUES ($1,$2,$3,$4,$5,0,$6) RETURNING *`,
+        [newOrder.id, item.product_id, item.product_variant_id, item.quantity, item.price, item.subtotal]
+      );
+      insertedItems.push(itemResult.rows[0]);
     }
 
     await client.query('COMMIT');
@@ -197,8 +199,8 @@ exports.createOrder = async (req, res, next) => {
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Create order error:', error);
-    if (error.insufficient) {
-      return res.status(error.status || 400).json({ error: error.message, insufficient: error.insufficient });
+    if (error.status) {
+      return res.status(error.status).json({ error: error.message });
     }
     next(error);
   } finally {
@@ -209,11 +211,18 @@ exports.createOrder = async (req, res, next) => {
 exports.updateOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { customer_id, shipping_address, total_price, status, order_code, delivery_time } = req.body;
+    const { customer_id, shipping_address, actual_shipping_fee, order_code, delivery_time } = req.body;
     const shop_id = req.user.shop_id;
 
-    const query = 'UPDATE orders SET customer_id = $1, shipping_address = $2, total_price = $3, status = $4, order_code = $5, delivery_time = $6 WHERE id = $7 AND shop_id = $8 RETURNING *';
-    const result = await db.query(query, [customer_id, shipping_address, total_price, status, order_code, delivery_time || null, id, shop_id]);
+    // Status is intentionally not editable here - it must go through updateOrderStatus so
+    // the inventory allocation/reversal side effects always run alongside the status change.
+    const query = `UPDATE orders SET customer_id = $1, shipping_address = $2, actual_shipping_fee = $3,
+                    order_code = $4, delivery_time = $5
+                   WHERE id = $6 AND shop_id = $7 RETURNING *`;
+    const result = await db.query(query, [
+      customer_id, shipping_address, actual_shipping_fee === undefined ? null : actual_shipping_fee,
+      order_code, delivery_time || null, id, shop_id,
+    ]);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Order not found' });
     }
@@ -239,9 +248,10 @@ exports.deleteOrder = async (req, res, next) => {
   }
 };
 
-// Reverses whatever allocateInventoryForOrderItem deducted for this order at creation time:
-// restores packaging batch remaining_quantity (via packaging_logs it wrote) and raw ingredient
-// stock_quantity (found by the exact note it wrote, since inventory_logs has no order_id column).
+// Reverses whatever allocateInventoryForOrderItem deducted for this order on the
+// pending -> shipping transition: restores packaging/ingredient-packaging batch
+// remaining_quantity (via the logs they wrote) and raw ingredient stock_quantity
+// (found by the exact note it wrote, since inventory_logs has no order_id column).
 const reverseInventoryForOrder = async (client, orderId, shop_id, orderCode) => {
   const batchDeductions = await client.query(
     `SELECT packaging_batch_id, SUM(quantity) AS total_quantity
@@ -259,6 +269,25 @@ const reverseInventoryForOrder = async (client, orderId, shop_id, orderCode) => 
       `INSERT INTO packaging_logs (packaging_batch_id, order_id, change_type, quantity, note, shop_id)
        VALUES ($1, $2, 'return', $3, $4, $5)`,
       [row.packaging_batch_id, orderId, row.total_quantity, `Hoàn túi do hủy đơn ${orderCode}`, shop_id]
+    );
+  }
+
+  const ingredientBatchDeductions = await client.query(
+    `SELECT batch_id, SUM(quantity) AS total_quantity
+     FROM ingredient_packaging_logs
+     WHERE order_id = $1 AND change_type = 'export'
+     GROUP BY batch_id`,
+    [orderId]
+  );
+  for (const row of ingredientBatchDeductions.rows) {
+    await client.query(
+      'UPDATE ingredient_packaging_batches SET remaining_quantity = remaining_quantity + $1 WHERE id = $2',
+      [row.total_quantity, row.batch_id]
+    );
+    await client.query(
+      `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id)
+       VALUES ($1, $2, 'return', $3, $4, $5)`,
+      [row.batch_id, orderId, row.total_quantity, `Hoàn gói nguyên liệu do hủy đơn ${orderCode}`, shop_id]
     );
   }
 
@@ -281,120 +310,216 @@ const reverseInventoryForOrder = async (client, orderId, shop_id, orderCode) => 
       [row.ingredient_id, row.total_quantity, `Hoàn kho do hủy đơn ${orderCode}`, shop_id]
     );
   }
-};
 
-exports.updateOrderStatus = async (req, res, next) => {
-  try {
-    const { id } = req.params;
-    const { trang_thai } = req.body;
-    const shop_id = req.user.shop_id;
-
-    // Verify order belongs to this shop
-    const orderCheck = await db.query('SELECT status, order_code FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
-    if (orderCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-
-    const currentStatus = orderCheck.rows[0].status;
-    const orderCode = orderCheck.rows[0].order_code || id;
-
-    // Validate status transition
-    const allowedTransitions = {
-      pending: ['completed', 'cancelled'],
-      completed: [],
-      cancelled: []
-    };
-
-    if (currentStatus === 'cancelled' || currentStatus === 'completed') {
-      return res.status(400).json({ message: 'Đơn hàng ở trạng thái này không được chỉnh trạng thái.' });
-    }
-
-    const allowed = allowedTransitions[currentStatus] || [];
-    if (!allowed.includes(trang_thai)) {
-      return res.status(400).json({ message: `Không được phép chuyển trạng thái từ "${currentStatus}" sang "${trang_thai}"` });
-    }
-
-    // Inventory was already deducted (packaging bags / raw ingredients) when the order was
-    // created, so 'completed' only recognizes revenue; 'cancelled' reverses that deduction.
-    if (trang_thai === 'completed' || trang_thai === 'cancelled') {
-      const client = await db.pool.connect();
-      try {
-        await client.query('BEGIN');
-
-        if (trang_thai === 'completed') {
-          const orderRow = await client.query('SELECT customer_id, total_price FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
-          const { customer_id, total_price } = orderRow.rows[0];
-          if (customer_id) {
-            await client.query('UPDATE customers SET total_spent = total_spent + $1 WHERE id = $2', [total_price, customer_id]);
-          }
-        } else {
-          await reverseInventoryForOrder(client, id, shop_id, orderCode);
-        }
-
-        const result = await client.query(
-          'UPDATE orders SET status = $1 WHERE id = $2 AND shop_id = $3 RETURNING *',
-          [trang_thai, id, shop_id]
-        );
-
-        await client.query('COMMIT');
-        return res.json({ message: 'Cập nhật trạng thái thành công', order: result.rows[0] });
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      } finally {
-        client.release();
-      }
-    }
-
-    const result = await db.query(
-      'UPDATE orders SET status = $1 WHERE id = $2 AND shop_id = $3 RETURNING *',
-      [trang_thai, id, shop_id]
+  // packaging_material_logs has no order_id column, so - like inventory_logs above -
+  // reversal is found by matching the exact note the shipping transition wrote.
+  const materialNote = `Trừ vật tư cho đơn ${orderCode}`;
+  const materialDeductions = await client.query(
+    `SELECT packaging_material_id, SUM(quantity) AS total_quantity
+     FROM packaging_material_logs
+     WHERE shop_id = $1 AND change_type = 'export' AND note = $2
+     GROUP BY packaging_material_id`,
+    [shop_id, materialNote]
+  );
+  for (const row of materialDeductions.rows) {
+    await client.query(
+      'UPDATE packaging_materials SET stock_quantity = stock_quantity + $1 WHERE id = $2 AND shop_id = $3',
+      [row.total_quantity, row.packaging_material_id, shop_id]
     );
-
-    res.json({ message: 'Cập nhật trạng thái thành công', order: result.rows[0] });
-  } catch (error) {
-    next(error);
+    await client.query(
+      `INSERT INTO packaging_material_logs (packaging_material_id, change_type, quantity, note, shop_id)
+       VALUES ($1, 'import', $2, $3, $4)`,
+      [row.packaging_material_id, row.total_quantity, `Hoàn vật tư do hủy đơn ${orderCode}`, shop_id]
+    );
   }
 };
 
+const STATUS_TRANSITIONS = {
+  pending: ['shipping', 'cancelled'],
+  shipping: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: [],
+};
+
+// Runs the side effects for one status transition inside the caller's transaction and
+// returns the updated order row:
+// - pending -> shipping: allocates inventory per order_item (packaging bags -> ingredient
+//   packs -> raw stock, via the shared 3-tier allocateInventoryForOrderItem), freezes
+//   cost_price per line and orders.total_cost (food/recipe cost). Also deducts any packaging
+//   materials (vật tư - cups, boxes, bags, ...) staff records as used for this order, which
+//   become orders.total_expense (a separate cost bucket from recipe ingredients), and records
+//   the actual shipping fee if given. Throws (insufficient) if stock can't cover it.
+// - shipping -> completed: recognizes revenue (customers.total_spent) and computes profit as
+//   total_price - total_cost - total_expense - actual_shipping_fee.
+// - * -> cancelled: reverses inventory (including packaging materials) only if it was actually
+//   deducted (i.e. previous status was 'shipping'; a cancel straight from 'pending' never
+//   touched stock), and releases the promotion's used_count if one was applied.
+const changeOrderStatus = async (client, { id, shop_id, trang_thai, order, actual_shipping_fee, packaging_materials }) => {
+  const currentStatus = order.status;
+  const orderCode = order.order_code || id;
+
+  const allowed = STATUS_TRANSITIONS[currentStatus] || [];
+  if (!allowed.includes(trang_thai)) {
+    const err = new Error(`Không được phép chuyển trạng thái từ "${currentStatus}" sang "${trang_thai}"`);
+    err.status = 400;
+    err.isTransitionError = true;
+    throw err;
+  }
+
+  if (trang_thai === 'shipping') {
+    const itemsResult = await client.query('SELECT * FROM order_items WHERE order_id = $1', [id]);
+    let total_cost = 0;
+    for (const item of itemsResult.rows) {
+      const { cost_price } = await allocateInventoryForOrderItem(client, {
+        product_variant_id: item.product_variant_id,
+        quantity: item.quantity,
+        shop_id,
+        order_id: id,
+        order_code: orderCode,
+      });
+      await client.query('UPDATE order_items SET cost_price = $1 WHERE id = $2', [cost_price, item.id]);
+      total_cost += cost_price;
+    }
+    await client.query('UPDATE orders SET total_cost = $1 WHERE id = $2', [total_cost, id]);
+
+    let materialsCost = 0;
+    if (Array.isArray(packaging_materials) && packaging_materials.length > 0) {
+      const insufficientMaterials = [];
+      for (const line of packaging_materials) {
+        const materialId = line.packaging_material_id;
+        const qty = Number(line.quantity);
+        if (!materialId || !qty || qty <= 0) continue;
+
+        const matResult = await client.query(
+          'SELECT name, stock_quantity, avg_price FROM packaging_materials WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+          [materialId, shop_id]
+        );
+        if (matResult.rows.length === 0) {
+          throw Object.assign(new Error('Vật tư không tồn tại'), { status: 400 });
+        }
+        const mat = matResult.rows[0];
+        if (Number(mat.stock_quantity) < qty) {
+          insufficientMaterials.push({
+            packaging_material_id: materialId,
+            ingredient_name: mat.name,
+            needed_quantity: qty,
+            stock_quantity: Number(mat.stock_quantity),
+          });
+          continue;
+        }
+
+        await client.query('UPDATE packaging_materials SET stock_quantity = stock_quantity - $1 WHERE id = $2', [qty, materialId]);
+        await client.query(
+          `INSERT INTO packaging_material_logs (packaging_material_id, change_type, quantity, note, shop_id)
+           VALUES ($1, 'export', $2, $3, $4)`,
+          [materialId, qty, `Trừ vật tư cho đơn ${orderCode}`, shop_id]
+        );
+        materialsCost += qty * Number(mat.avg_price || 0);
+      }
+      if (insufficientMaterials.length > 0) {
+        const err = new Error('Kho vật tư không đủ để xử lý đơn hàng');
+        err.status = 400;
+        err.insufficient = insufficientMaterials;
+        throw err;
+      }
+    }
+
+    const validActualShippingFee = actual_shipping_fee !== undefined && actual_shipping_fee !== null && actual_shipping_fee !== ''
+      ? Number(actual_shipping_fee) : null;
+
+    await client.query(
+      'UPDATE orders SET total_expense = $1, actual_shipping_fee = COALESCE($2, actual_shipping_fee) WHERE id = $3',
+      [materialsCost, validActualShippingFee, id]
+    );
+  } else if (trang_thai === 'completed') {
+    if (order.customer_id) {
+      await client.query('UPDATE customers SET total_spent = total_spent + $1 WHERE id = $2', [order.total_price, order.customer_id]);
+    }
+    const orderRow = await client.query('SELECT total_cost, total_expense, actual_shipping_fee FROM orders WHERE id = $1', [id]);
+    const { total_cost, total_expense, actual_shipping_fee: shippingFeeActual } = orderRow.rows[0];
+    const profit = Number(order.total_price) - Number(total_cost) - Number(total_expense) - Number(shippingFeeActual || 0);
+    await client.query('UPDATE orders SET profit = $1 WHERE id = $2', [profit, id]);
+  } else if (trang_thai === 'cancelled') {
+    if (currentStatus === 'shipping') {
+      await reverseInventoryForOrder(client, id, shop_id, orderCode);
+      await client.query('UPDATE order_items SET cost_price = 0 WHERE order_id = $1', [id]);
+      await client.query('UPDATE orders SET total_cost = 0, total_expense = 0, actual_shipping_fee = NULL WHERE id = $1', [id]);
+    }
+    if (order.promotion_id) {
+      await client.query('UPDATE promotions SET used_count = GREATEST(used_count - 1, 0) WHERE id = $1', [order.promotion_id]);
+    }
+  }
+
+  const result = await client.query(
+    'UPDATE orders SET status = $1 WHERE id = $2 AND shop_id = $3 RETURNING *',
+    [trang_thai, id, shop_id]
+  );
+  return result.rows[0];
+};
+
+exports.updateOrderStatus = async (req, res, next) => {
+  const client = await db.pool.connect();
+  try {
+    const { id } = req.params;
+    const { trang_thai, actual_shipping_fee, packaging_materials } = req.body;
+    const shop_id = req.user.shop_id;
+
+    await client.query('BEGIN');
+    const orderCheck = await client.query('SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE', [id, shop_id]);
+    if (orderCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const updatedOrder = await changeOrderStatus(client, {
+      id, shop_id, trang_thai, order: orderCheck.rows[0], actual_shipping_fee, packaging_materials,
+    });
+    await client.query('COMMIT');
+    res.json({ message: 'Cập nhật trạng thái thành công', order: updatedOrder });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.insufficient) {
+      return res.status(error.status || 400).json({ error: error.message, insufficient: error.insufficient });
+    }
+    if (error.isTransitionError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    next(error);
+  } finally {
+    client.release();
+  }
+};
+
+// SePay webhook confirmation: payment received, so start processing (pending -> shipping),
+// which is what actually deducts inventory. A human later marks it 'completed' on delivery.
 exports.processOrder = async (req, res, next) => {
+  const client = await db.pool.connect();
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
 
-    const orderCheck = await db.query('SELECT status, order_code, customer_id, total_price FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
+    await client.query('BEGIN');
+    const orderCheck = await client.query('SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE', [id, shop_id]);
     if (orderCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Order not found' });
     }
-
-    const { status: currentStatus, customer_id, total_price } = orderCheck.rows[0];
-    if (currentStatus === 'cancelled' || currentStatus === 'completed') {
+    const order = orderCheck.rows[0];
+    if (order.status !== 'pending') {
+      await client.query('ROLLBACK');
       return res.status(400).json({ message: 'Đơn hàng ở trạng thái này không được xử lý thêm.' });
     }
 
-    const client = await db.pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      // Inventory was already deducted at order creation - just recognize revenue and complete.
-      if (customer_id) {
-        await client.query('UPDATE customers SET total_spent = total_spent + $1 WHERE id = $2', [total_price, customer_id]);
-      }
-
-      const result = await client.query(
-        'UPDATE orders SET status = $1 WHERE id = $2 AND shop_id = $3 RETURNING *',
-        ['completed', id, shop_id]
-      );
-
-      await client.query('COMMIT');
-      res.json({ message: 'Order processed and inventory updated', order: result.rows[0] });
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+    const updatedOrder = await changeOrderStatus(client, { id, shop_id, trang_thai: 'shipping', order });
+    await client.query('COMMIT');
+    res.json({ message: 'Order processed and inventory updated', order: updatedOrder });
   } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.insufficient) {
+      return res.status(error.status || 400).json({ error: error.message, insufficient: error.insufficient });
+    }
     next(error);
+  } finally {
+    client.release();
   }
 };

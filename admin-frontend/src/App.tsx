@@ -9,6 +9,7 @@ import Products from "./pages/Products";
 import Categories from "./pages/Categories";
 import Customers from "./pages/Customers";
 import Orders from "./pages/Orders";
+import Promotions from "./pages/Promotions";
 import Inventory from "./pages/Inventory";
 import Ingredients from "./pages/Ingredients";
 import Recipes from "./pages/Recipes";
@@ -66,6 +67,7 @@ function InnerApp() {
                 <Route path="/ingredients" element={<RequireAuth><Ingredients /></RequireAuth>} />
                 <Route path="/recipes" element={<RequireAuth><Recipes /></RequireAuth>} />
                 <Route path="/orders" element={<RequireAuth><Orders /></RequireAuth>} />
+                <Route path="/promotions" element={<RequireAuth><Promotions /></RequireAuth>} />
                 <Route path="/inventory" element={<RequireAuth><Inventory /></RequireAuth>} />
                 <Route path="/staffs" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Staffs /></RequireAuth>} />
                 <Route path="/reports" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Reports /></RequireAuth>} />
