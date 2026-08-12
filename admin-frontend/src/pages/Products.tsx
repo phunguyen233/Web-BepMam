@@ -48,9 +48,9 @@ export default function Products() {
       setLoading(true);
       const data = await productAPI.getAll();
       setProducts(data);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi khi lấy sản phẩm:", error);
-      alert("Lỗi khi lấy danh sách sản phẩm!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách sản phẩm, vui lòng thử tải lại trang.");
     } finally {
       setLoading(false);
     }
@@ -62,8 +62,9 @@ export default function Products() {
       setCategoriesLoading(true);
       const data = await categoryAPI.getAll();
       setCategories(data);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi khi lấy phân loại:", error);
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách phân loại, vui lòng thử tải lại trang.");
     } finally {
       setCategoriesLoading(false);
     }
@@ -121,9 +122,9 @@ export default function Products() {
               await productAPI.toggle(id);
               message.success("Đã ẩn sản phẩm!");
               fetchProducts();
-            } catch (toggleError) {
+            } catch (toggleError: any) {
               console.error("Lỗi khi ẩn sản phẩm:", toggleError);
-              message.error("Lỗi khi ẩn sản phẩm!");
+              message.error(toggleError?.response?.data?.error || toggleError?.response?.data?.message || "Lỗi khi ẩn sản phẩm, vui lòng thử lại.");
             }
           },
         });
@@ -175,9 +176,9 @@ export default function Products() {
       });
       setPreview(null);
       fetchProducts();
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi khi lưu sản phẩm:", error);
-      message.error("Lỗi khi lưu sản phẩm!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lưu sản phẩm, vui lòng thử lại.");
     } finally {
       setUploading(false);
     }
@@ -203,9 +204,9 @@ export default function Products() {
     try {
       await productVariantAPI.toggle(variant.id!);
       fetchProducts();
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi khi đổi trạng thái biến thể:", error);
-      message.error("Lỗi khi đổi trạng thái biến thể!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi đổi trạng thái biến thể, vui lòng thử lại.");
     }
   };
 
@@ -229,9 +230,9 @@ export default function Products() {
               await productVariantAPI.toggle(variant.id!);
               message.success("Đã ẩn biến thể!");
               fetchProducts();
-            } catch (toggleError) {
+            } catch (toggleError: any) {
               console.error("Lỗi khi ẩn biến thể:", toggleError);
-              message.error("Lỗi khi ẩn biến thể!");
+              message.error(toggleError?.response?.data?.error || toggleError?.response?.data?.message || "Lỗi khi ẩn biến thể, vui lòng thử lại.");
             }
           },
         });

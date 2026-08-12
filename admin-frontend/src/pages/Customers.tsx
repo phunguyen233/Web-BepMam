@@ -34,9 +34,9 @@ const Customers: React.FC = () => {
       ]);
       setCustomers(customersData);
       setOrders(ordersData || []);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi khi lấy khách hàng:", error);
-      alert("Lỗi khi lấy danh sách khách hàng!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách khách hàng, vui lòng thử tải lại trang.");
     } finally {
       setLoading(false);
     }
@@ -74,9 +74,9 @@ const Customers: React.FC = () => {
       await customerAPI.delete(id);
       message.success("Xóa khách hàng thành công!");
       fetchCustomers();
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi khi xóa khách hàng:", error);
-      message.error("Lỗi khi xóa khách hàng!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi xóa khách hàng, vui lòng thử lại.");
     }
   };
 
@@ -86,11 +86,11 @@ const Customers: React.FC = () => {
       return true;
     }
     if (!/^[0-9]+$/.test(phone)) {
-      alert("Số điện thoại chỉ được chứa chữ số.");
+      message.error("Số điện thoại chỉ được chứa chữ số.");
       return false;
     }
     if (phone.length < 8 || phone.length > 12) {
-      alert("Số điện thoại phải từ 8 đến 12 chữ số.");
+      message.error("Số điện thoại phải từ 8 đến 12 chữ số.");
       return false;
     }
     return true;
@@ -128,9 +128,9 @@ const Customers: React.FC = () => {
       }
       setShowForm(false);
       fetchCustomers();
-    } catch (error) {
+    } catch (error: any) {
       console.error("Lỗi:", error);
-      message.error("Lỗi khi lưu khách hàng!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lưu khách hàng, vui lòng thử lại.");
     }
   };
 

@@ -5,6 +5,7 @@ const { verifyTokenOrApiKey } = require('../middleware/authMiddleware');
 
 // Public routes (accessible with API key or token)
 router.get('/', verifyTokenOrApiKey, ordersController.getAllOrders);
+router.get('/search', verifyTokenOrApiKey, ordersController.searchOrders);
 router.get('/:id', verifyTokenOrApiKey, ordersController.getOrderById);
 router.post('/', verifyTokenOrApiKey, ordersController.createOrder);
 router.put('/:id', verifyTokenOrApiKey, ordersController.updateOrder);

@@ -14,7 +14,7 @@ exports.getUnitById = async (req, res, next) => {
     const { id } = req.params;
     const result = await db.query('SELECT * FROM units WHERE id = $1', [id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Unit not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn vị' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -44,7 +44,7 @@ exports.updateUnit = async (req, res, next) => {
       [name, symbol, type, base_unit_id || null, conversion_factor, id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Unit not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn vị' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -57,7 +57,7 @@ exports.deleteUnit = async (req, res, next) => {
     const { id } = req.params;
     const result = await db.query('DELETE FROM units WHERE id = $1 RETURNING id', [id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Unit not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn vị' });
     }
     res.json({ message: 'Unit deleted successfully' });
   } catch (error) {

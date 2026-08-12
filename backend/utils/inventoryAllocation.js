@@ -1,9 +1,12 @@
+const UNIT_TYPE_LABELS = { weight: 'khối lượng', volume: 'thể tích', unit: 'số lượng (cái/quả/...)' };
+const describeUnitType = (type) => UNIT_TYPE_LABELS[type] || type;
+
 // Get conversion factor from unit A to unit B (both must share the same base unit chain)
 const getConversionFactor = async (client, fromUnitId, toUnitId) => {
   if (fromUnitId === toUnitId) return 1;
 
   const unitsResult = await client.query(
-    `SELECT id, base_unit_id, conversion_factor, type
+    `SELECT id, base_unit_id, conversion_factor, type, symbol
      FROM units
      WHERE id = $1 OR id = $2`,
     [fromUnitId, toUnitId]
@@ -15,11 +18,16 @@ const getConversionFactor = async (client, fromUnitId, toUnitId) => {
   }
 
   if (!units[fromUnitId] || !units[toUnitId]) {
-    throw new Error(`Unit not found: ${fromUnitId} or ${toUnitId}`);
+    throw Object.assign(new Error('Không tìm thấy đơn vị đo trong hệ thống, vui lòng kiểm tra lại đơn vị đã chọn.'), { status: 400 });
   }
 
   if (units[fromUnitId].type !== units[toUnitId].type) {
-    throw new Error(`Incompatible units: cannot convert ${units[fromUnitId].type} to ${units[toUnitId].type}`);
+    const err = new Error(
+      `Đơn vị "${units[fromUnitId].symbol}" (${describeUnitType(units[fromUnitId].type)}) không thể quy đổi sang đơn vị "${units[toUnitId].symbol}" (${describeUnitType(units[toUnitId].type)}) vì đây là hai loại đơn vị khác nhau.`
+    );
+    err.status = 400;
+    err.unitMismatch = true;
+    throw err;
   }
 
   let fromBaseId = fromUnitId;
@@ -37,7 +45,7 @@ const getConversionFactor = async (client, fromUnitId, toUnitId) => {
   }
 
   if (fromBaseId !== toBaseId) {
-    throw new Error(`Cannot convert: different base units`);
+    throw Object.assign(new Error(`Đơn vị "${units[fromUnitId].symbol}" và "${units[toUnitId].symbol}" không quy đổi được cho nhau (khác hệ đơn vị gốc).`), { status: 400 });
   }
 
   let factor = 1;
@@ -81,7 +89,33 @@ const computeBatchIngredientPlan = async (client, { product_variant_id, shop_id,
   let sufficient = true;
 
   for (const row of ingredientsResult.rows) {
-    const factor = await getConversionFactor(client, row.recipe_unit_id, row.ingredient_unit_id);
+    let factor;
+    try {
+      factor = await getConversionFactor(client, row.recipe_unit_id, row.ingredient_unit_id);
+    } catch (err) {
+      if (err.unitMismatch) {
+        let productLabel = '';
+        try {
+          const variantResult = await client.query(
+            `SELECT p.name AS product_name, pv.name AS variant_name
+             FROM product_variants pv JOIN products p ON p.id = pv.product_id
+             WHERE pv.id = $1`,
+            [product_variant_id]
+          );
+          if (variantResult.rows.length > 0) {
+            productLabel = ` (sản phẩm "${variantResult.rows[0].product_name} - ${variantResult.rows[0].variant_name}")`;
+          }
+        } catch (_) { /* best-effort context only */ }
+
+        const detailErr = new Error(
+          `Công thức${productLabel} khai báo sai đơn vị cho nguyên liệu "${row.ingredient_name}": ${err.message} ` +
+          `Vui lòng vào trang Công thức để sửa lại đơn vị hoặc số lượng cho nguyên liệu "${row.ingredient_name}".`
+        );
+        detailErr.status = 400;
+        throw detailErr;
+      }
+      throw err;
+    }
     const neededPerBag = Number(row.recipe_quantity) * factor;
     const neededTotal = neededPerBag * quantity;
     const costPerBag = neededPerBag * Number(row.avg_price || 0);
@@ -143,7 +177,7 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
   }
 
   if (stillNeeded <= 0) {
-    return { cost_price: bagCost };
+    return { cost_price: Math.round(bagCost) };
   }
 
   // Cover the shortfall via the variant's recipe: for each ingredient, try pre-packaged
@@ -152,7 +186,7 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
 
   if (!plan.hasRecipe) {
     // No recipe known for this variant - nothing further to deduct (matches prior behavior)
-    return { cost_price: bagCost };
+    return { cost_price: Math.round(bagCost) };
   }
 
   let ingredientCost = 0;
@@ -231,7 +265,10 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
     throw err;
   }
 
-  return { cost_price: bagCost + ingredientCost };
+  // order_items.cost_price is an INTEGER column (VND has no sub-unit), but avg_price/
+  // conversion factors are FLOAT, so the raw sum is almost always fractional - round here,
+  // the single place every caller's cost_price ultimately comes from.
+  return { cost_price: Math.round(bagCost + ingredientCost) };
 };
 
 module.exports = {

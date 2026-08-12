@@ -26,9 +26,9 @@ const Staffs: React.FC = () => {
       setLoading(true);
       const data = await staffAPI.getStaffs();
       setStaffs(Array.isArray(data) ? data : []);
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
-      message.error('Không tải được danh sách nhân viên');
+      message.error(error?.response?.data?.error || error?.response?.data?.message || 'Không tải được danh sách nhân viên, vui lòng thử tải lại trang.');
     } finally {
       setLoading(false);
     }

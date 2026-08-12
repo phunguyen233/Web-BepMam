@@ -48,13 +48,18 @@ const Ingredients: React.FC = () => {
       const [ingredientsData, unitsData, materialsData] = await Promise.all([
         ingredientAPI.getAll(),
         unitAPI.getAll(),
-        packagingMaterialAPI.getAll().catch(() => []),
+        packagingMaterialAPI.getAll().catch((err: any) => {
+          console.error("Error fetching packaging materials:", err);
+          message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải danh sách vật tư, số liệu trên trang có thể chưa đầy đủ.");
+          return [];
+        }),
       ]);
       setIngredients(ingredientsData || []);
       setUnits(unitsData || []);
       setMaterials(materialsData || []);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error fetching data:", error);
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi tải dữ liệu nguyên liệu, vui lòng thử tải lại trang.");
     }
   };
 
@@ -187,7 +192,7 @@ const Ingredients: React.FC = () => {
       setShowAddModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.message || "Lỗi khi thêm nguyên liệu");
+      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi thêm nguyên liệu, vui lòng thử lại.");
     } finally {
       setAddLoading(false);
     }

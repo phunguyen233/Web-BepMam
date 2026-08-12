@@ -17,7 +17,7 @@ exports.getShopById = async (req, res, next) => {
       [id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Shop not found' });
+      return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -33,7 +33,7 @@ exports.getShopByApiKey = async (req, res, next) => {
       [apiKey]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Shop not found' });
+      return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -48,21 +48,21 @@ exports.createShop = async (req, res, next) => {
 
     // Validate input
     if (!name || !api_key) {
-      return res.status(400).json({ error: 'Name and api_key are required' });
+      return res.status(400).json({ error: 'Tên và API key là bắt buộc' });
     }
 
     // Chỉ admin mới được tạo shop
     if (!user || user.role !== 'admin') {
-      return res.status(403).json({ error: 'Only admin can create shop' });
+      return res.status(403).json({ error: 'Chỉ quản trị viên mới được tạo cửa hàng' });
     }
 
     // Kiểm tra admin chưa có shop_id
     const userCheck = await db.query('SELECT shop_id FROM users WHERE id = $1', [user.id]);
     if (userCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'Không tìm thấy người dùng' });
     }
     if (userCheck.rows[0].shop_id !== null) {
-      return res.status(400).json({ error: 'User already has a shop' });
+      return res.status(400).json({ error: 'Người dùng đã có cửa hàng' });
     }
 
     // Tạo shop mới
@@ -101,7 +101,7 @@ exports.updateShop = async (req, res, next) => {
     );
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Shop not found' });
+      return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
 
     res.json(result.rows[0]);
@@ -116,7 +116,7 @@ exports.deleteShop = async (req, res, next) => {
     const result = await db.query('DELETE FROM shops WHERE id = $1 RETURNING id', [id]);
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Shop not found' });
+      return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
 
     res.json({ message: 'Shop deleted successfully' });

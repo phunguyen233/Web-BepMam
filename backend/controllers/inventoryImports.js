@@ -50,7 +50,7 @@ exports.getInventoryImportById = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Inventory import not found' });
+      return res.status(404).json({ error: 'Không tìm thấy phiếu nhập kho' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -73,7 +73,7 @@ exports.createInventoryImport = async (req, res, next) => {
     );
     if (ingredientCheck.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Ingredient not found or does not belong to your shop' });
+      return res.status(400).json({ error: 'Nguyên liệu không tồn tại hoặc không thuộc cửa hàng của bạn' });
     }
 
     const unitResult = await client.query('SELECT conversion_factor FROM units WHERE id = $1', [unit_id]);
@@ -128,7 +128,7 @@ exports.updateInventoryImport = async (req, res, next) => {
     );
     if (importResult.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Inventory import not found' });
+      return res.status(404).json({ error: 'Không tìm thấy phiếu nhập kho' });
     }
     const oldImport = importResult.rows[0];
 
@@ -183,7 +183,7 @@ exports.deleteInventoryImport = async (req, res, next) => {
     );
     if (importResult.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Inventory import not found' });
+      return res.status(404).json({ error: 'Không tìm thấy phiếu nhập kho' });
     }
     const importRow = importResult.rows[0];
 

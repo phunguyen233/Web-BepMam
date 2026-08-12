@@ -32,9 +32,9 @@ const Promotions = () => {
       setLoading(true);
       const data = await promotionAPI.getAll();
       setPromotions(data);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      message.error("Lỗi khi lấy danh sách khuyến mại");
+      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách khuyến mại, vui lòng thử tải lại trang.");
     } finally {
       setLoading(false);
     }

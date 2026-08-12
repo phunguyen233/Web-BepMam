@@ -31,7 +31,7 @@ exports.getOrderItemById = async (req, res, next) => {
       [id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Order item not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm trong đơn hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -64,7 +64,7 @@ exports.updateOrderItem = async (req, res, next) => {
       [order_id, product_id, product_variant_id, quantity, price, id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Order item not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm trong đơn hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -77,7 +77,7 @@ exports.deleteOrderItem = async (req, res, next) => {
     const { id } = req.params;
     const result = await db.query('DELETE FROM order_items WHERE id = $1 RETURNING id', [id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Order item not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm trong đơn hàng' });
     }
     res.json({ message: 'Order item deleted successfully' });
   } catch (error) {

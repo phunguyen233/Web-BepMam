@@ -29,7 +29,7 @@ exports.getPackagingMaterialById = async (req, res, next) => {
 
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Packaging material not found' });
+      return res.status(404).json({ error: 'Không tìm thấy vật tư đóng gói' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -43,10 +43,10 @@ exports.createPackagingMaterial = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     if (!name) {
-      return res.status(400).json({ error: 'Name is required' });
+      return res.status(400).json({ error: 'Tên là bắt buộc' });
     }
     if (!unit_id) {
-      return res.status(400).json({ error: 'unit_id is required' });
+      return res.status(400).json({ error: 'Đơn vị là bắt buộc' });
     }
 
     const result = await db.query(
@@ -68,7 +68,7 @@ exports.updatePackagingMaterial = async (req, res, next) => {
     const query = 'UPDATE packaging_materials SET name = $1, unit_id = $2, stock_quantity = $3, avg_price = $4 WHERE id = $5 AND shop_id = $6 RETURNING *';
     const result = await db.query(query, [name, unit_id, stock_quantity || 0, avg_price || 0, id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Packaging material not found' });
+      return res.status(404).json({ error: 'Không tìm thấy vật tư đóng gói' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -84,7 +84,7 @@ exports.deletePackagingMaterial = async (req, res, next) => {
     const query = 'DELETE FROM packaging_materials WHERE id = $1 AND shop_id = $2 RETURNING id';
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Packaging material not found' });
+      return res.status(404).json({ error: 'Không tìm thấy vật tư đóng gói' });
     }
     res.json({ message: 'Packaging material deleted successfully' });
   } catch (error) {

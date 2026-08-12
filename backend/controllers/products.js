@@ -73,7 +73,7 @@ exports.getProductById = async (req, res, next) => {
 
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
     
     const product = result.rows[0];
@@ -125,7 +125,7 @@ exports.createProduct = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     if (!name || !price) {
-      return res.status(400).json({ error: 'Name and price are required' });
+      return res.status(400).json({ error: 'Tên và giá là bắt buộc' });
     }
 
     // Generate product_code
@@ -163,7 +163,7 @@ exports.createProductWithImage = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     if (!name || !price) {
-      return res.status(400).json({ error: 'Name and price are required' });
+      return res.status(400).json({ error: 'Tên và giá là bắt buộc' });
     }
 
     // Generate product_code
@@ -179,7 +179,7 @@ exports.createProductWithImage = async (req, res, next) => {
     if (image_base64) {
       const uploadResult = await uploadImage(image_base64, `product-${Date.now()}-${name}`);
       if (!uploadResult.success) {
-        return res.status(400).json({ error: 'Image upload failed', details: uploadResult.error });
+        return res.status(400).json({ error: 'Tải ảnh lên thất bại', details: uploadResult.error });
       }
       imageUrl = uploadResult.url;
     }
@@ -221,7 +221,7 @@ exports.updateProduct = async (req, res, next) => {
 
     const result = await db.query(query, [name, price, cost_price || 0, description, image_url, category_id, is_active !== false, product_code, id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -241,7 +241,7 @@ exports.updateProductWithImage = async (req, res, next) => {
     if (image_base64) {
       const uploadResult = await uploadImage(image_base64, `product-${Date.now()}-${name}`);
       if (!uploadResult.success) {
-        return res.status(400).json({ error: 'Image upload failed', details: uploadResult.error });
+        return res.status(400).json({ error: 'Tải ảnh lên thất bại', details: uploadResult.error });
       }
       imageUrl = uploadResult.url;
     }
@@ -252,7 +252,7 @@ exports.updateProductWithImage = async (req, res, next) => {
 
     const result = await db.query(query, [name, price, cost_price || 0, description, imageUrl, category_id, is_active !== false, product_code, id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
 
     res.json({
@@ -273,7 +273,7 @@ exports.deleteProduct = async (req, res, next) => {
 
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
 
     res.json({ message: 'Product deleted successfully' });

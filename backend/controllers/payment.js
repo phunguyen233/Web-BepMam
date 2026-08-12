@@ -39,7 +39,7 @@ const hasSePayConfig = () => {
 
 const generateSepayQr = () => {
   if (!hasSePayConfig()) {
-    throw new Error('SePay configuration is missing');
+    throw new Error('Chưa cấu hình SePay');
   }
 
   const qrUrl = `${SEPAY_QR_HOST}?bank=${encodeURIComponent(SEPAY_BANK_NAME)}&acc=${encodeURIComponent(SEPAY_BANK_ACCOUNT)}&template=${encodeURIComponent(SEPAY_QR_TEMPLATE)}`;
@@ -53,7 +53,7 @@ const generateSepayQr = () => {
 
 exports.checkout = async (req, res, next) => {
   if (!hasSePayConfig()) {
-    return res.status(500).json({ error: 'SePay configuration is missing' });
+    return res.status(500).json({ error: 'Chưa cấu hình SePay' });
   }
 
   try {
@@ -92,10 +92,10 @@ exports.handleSePayWebhook = async (req, res, next) => {
     const tsHeader = req.headers['x-sepay-timestamp'] || req.headers['x-sepay-timestamp'.toLowerCase()];
 
     if (!sigHeader) {
-      return res.status(401).json({ error: 'Missing X-SePay-Signature header' });
+      return res.status(401).json({ error: 'Thiếu header X-SePay-Signature' });
     }
     if (!tsHeader) {
-      return res.status(401).json({ error: 'Missing X-SePay-Timestamp header' });
+      return res.status(401).json({ error: 'Thiếu header X-SePay-Timestamp' });
     }
 
     // Accept header like: "sha256=<hex>" or just the hex
@@ -106,13 +106,13 @@ exports.handleSePayWebhook = async (req, res, next) => {
 
     const timestamp = parseInt(String(tsHeader), 10);
     if (Number.isNaN(timestamp)) {
-      return res.status(400).json({ error: 'Invalid X-SePay-Timestamp' });
+      return res.status(400).json({ error: 'X-SePay-Timestamp không hợp lệ' });
     }
 
     const now = Math.floor(Date.now() / 1000);
     const tolerance = Number(process.env.SEPAY_TOLERANCE_SECONDS || 300);
     if (Math.abs(now - timestamp) > tolerance) {
-      return res.status(400).json({ error: 'Stale request (possible replay)'});
+      return res.status(400).json({ error: 'Yêu cầu đã hết hạn (có thể bị phát lại)'});
     }
 
     const rawBody = req.rawBody || JSON.stringify(req.body || {});
@@ -123,7 +123,7 @@ exports.handleSePayWebhook = async (req, res, next) => {
     const sigBuf = Buffer.from(signature, 'hex');
     const compBuf = Buffer.from(computedHash, 'hex');
     if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
-      return res.status(401).json({ error: 'Invalid signature' });
+      return res.status(401).json({ error: 'Chữ ký không hợp lệ' });
     }
 
     // SePay webhook doesn't include orderId. The payment QR encodes the order_code into
@@ -150,7 +150,7 @@ exports.handleSePayWebhook = async (req, res, next) => {
     );
 
     if (orderQuery.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
 
     const order = orderQuery.rows[0];
@@ -163,7 +163,7 @@ exports.handleSePayWebhook = async (req, res, next) => {
       return res.json({ message: 'Order already processed', order });
     }
     if (order.status === 'cancelled') {
-      return res.status(400).json({ error: 'Order is cancelled and cannot be processed' });
+      return res.status(400).json({ error: 'Đơn hàng đã bị hủy, không thể xử lý' });
     }
 
     const fakeReq = { params: { id: order.id }, user: { shop_id: order.shop_id } };
@@ -177,7 +177,7 @@ exports.handleSePayWebhook = async (req, res, next) => {
 exports.createSepayOrder = async (req, res, next) => {
   try {
     if (!hasSePayConfig()) {
-      return res.status(500).json({ error: 'SePay configuration is missing' });
+      return res.status(500).json({ error: 'Chưa cấu hình SePay' });
     }
 
     const shop_id = req.user.shop_id;
@@ -188,7 +188,7 @@ exports.createSepayOrder = async (req, res, next) => {
     if (requestedOrderId) {
       const orderQuery = await db.query('SELECT * FROM orders WHERE id = $1 AND shop_id = $2', [requestedOrderId, shop_id]);
       if (orderQuery.rows.length === 0) {
-        return res.status(404).json({ error: 'Order not found' });
+        return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
       }
       const existingOrder = orderQuery.rows[0];
       const amount = Number(existingOrder.total_price || 0);
@@ -236,7 +236,7 @@ exports.createSepayOrder = async (req, res, next) => {
         await client.query('UPDATE promotions SET used_count = used_count + 1 WHERE id = $1', [promotion_id]);
       }
 
-      const validShippingFee = Number(shipping_fee) || 0;
+      const validShippingFee = Math.round(Number(shipping_fee) || 0);
       const amount = subtotal - discount_amount + validShippingFee;
 
       const validCustomerId = customer_id && !isNaN(customer_id) ? customer_id : null;
@@ -313,7 +313,7 @@ exports.markSepayOrderPaid = async (req, res, next) => {
 
     const orderCheck = await db.query('SELECT id, status FROM orders WHERE id = $1 AND shop_id = $2', [id, shop_id]);
     if (orderCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
 
     // Do not change status here. Webhook will verify and call processOrder to complete.

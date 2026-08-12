@@ -20,7 +20,7 @@ exports.getCategoryById = async (req, res, next) => {
     const query = 'SELECT * FROM categories WHERE id = $1 AND shop_id = $2';
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
+      return res.status(404).json({ error: 'Không tìm thấy danh mục' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -34,7 +34,7 @@ exports.createCategory = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     if (!name) {
-      return res.status(400).json({ error: 'Name is required' });
+      return res.status(400).json({ error: 'Tên là bắt buộc' });
     }
 
     const result = await db.query(
@@ -56,7 +56,7 @@ exports.updateCategory = async (req, res, next) => {
     const query = 'UPDATE categories SET name = $1 WHERE id = $2 AND shop_id = $3 RETURNING *';
     const result = await db.query(query, [name, id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
+      return res.status(404).json({ error: 'Không tìm thấy danh mục' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -72,7 +72,7 @@ exports.deleteCategory = async (req, res, next) => {
     const query = 'DELETE FROM categories WHERE id = $1 AND shop_id = $2 RETURNING id';
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
+      return res.status(404).json({ error: 'Không tìm thấy danh mục' });
     }
     res.json({ message: 'Category deleted successfully' });
   } catch (error) {

@@ -63,9 +63,9 @@ const Recipes: React.FC = () => {
       } catch (e) {
         setRecipeIngredients([]);
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error fetching data:", error);
-      message.error("Lỗi khi tải dữ liệu từ máy chủ!");
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi tải dữ liệu từ máy chủ, vui lòng thử tải lại trang.");
     } finally {
       setLoading(false);
     }
@@ -88,8 +88,8 @@ const Recipes: React.FC = () => {
           await recipeAPI.delete(id);
           message.success('Đã xóa công thức thành công!');
           fetchAllData();
-        } catch (error) {
-          message.error('Lỗi khi xóa công thức!');
+        } catch (error: any) {
+          message.error(error?.response?.data?.error || error?.response?.data?.message || 'Lỗi khi xóa công thức, vui lòng thử lại.');
         }
       },
     });

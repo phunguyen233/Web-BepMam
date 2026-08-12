@@ -253,17 +253,22 @@ const Inventory: React.FC = () => {
   ];
 
   const fetchData = async () => {
+    const reportFailure = (label: string) => (err: any) => {
+      console.error(`Error fetching ${label}:`, err);
+      message.error(err?.response?.data?.error || err?.response?.data?.message || `Lỗi khi tải ${label}, số liệu trên trang có thể chưa đầy đủ.`);
+      return [];
+    };
     try {
       const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData, materialsData, materialImportsData, ingredientPackagingData] = await Promise.all([
         inventoryImportAPI.getAll(),
         ingredientAPI.getAll(),
         unitAPI.getAll(),
-        inventoryLogAPI.getAll().catch(() => []),
-        productVariantAPI.getAll().catch(() => []),
-        packagingBatchAPI.getAll().catch(() => []),
-        packagingMaterialAPI.getAll().catch(() => []),
-        packagingMaterialImportAPI.getAll().catch(() => []),
-        ingredientPackagingBatchAPI.getAll().catch(() => []),
+        inventoryLogAPI.getAll().catch(reportFailure('nhật ký kho')),
+        productVariantAPI.getAll().catch(reportFailure('biến thể sản phẩm')),
+        packagingBatchAPI.getAll().catch(reportFailure('lô đóng gói')),
+        packagingMaterialAPI.getAll().catch(reportFailure('vật tư đóng gói')),
+        packagingMaterialImportAPI.getAll().catch(reportFailure('phiếu nhập vật tư')),
+        ingredientPackagingBatchAPI.getAll().catch(reportFailure('lô đóng gói nguyên liệu')),
       ]);
       setImports(importsData || []);
       setIngredients(ingredientsData || []);
@@ -274,8 +279,9 @@ const Inventory: React.FC = () => {
       setMaterials(materialsData || []);
       setMaterialImports((materialImportsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
       setIngredientPackagingBatches(ingredientPackagingData || []);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error fetching data:", err);
+      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải dữ liệu kho, vui lòng thử tải lại trang.");
     }
   };
 

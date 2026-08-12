@@ -29,7 +29,7 @@ exports.getCustomerById = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Customer not found' });
+      return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -69,7 +69,7 @@ exports.updateCustomer = async (req, res, next) => {
       [user_id || null, name, phone, address, total_spent, customer_code, id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Customer not found' });
+      return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -83,7 +83,7 @@ exports.deleteCustomer = async (req, res, next) => {
     const shop_id = req.user.shop_id;
     const result = await db.query('DELETE FROM customers WHERE id = $1 AND shop_id = $2 RETURNING id', [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Customer not found' });
+      return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
     }
     res.json({ message: 'Customer deleted successfully' });
   } catch (error) {

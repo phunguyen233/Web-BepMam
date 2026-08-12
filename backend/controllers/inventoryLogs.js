@@ -29,7 +29,7 @@ exports.getInventoryLogById = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Inventory log not found' });
+      return res.status(404).json({ error: 'Không tìm thấy nhật ký kho' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -52,7 +52,7 @@ exports.createInventoryLog = async (req, res, next) => {
     // Verify ingredient belongs to this shop
     const ingredientCheck = await db.query('SELECT id FROM ingredients WHERE id = $1 AND shop_id = $2', [ingredient_id, shop_id]);
     if (ingredientCheck.rows.length === 0) {
-      return res.status(400).json({ error: 'Ingredient not found or does not belong to your shop' });
+      return res.status(400).json({ error: 'Nguyên liệu không tồn tại hoặc không thuộc cửa hàng của bạn' });
     }
 
     const result = await db.query(
@@ -88,7 +88,7 @@ exports.updateInventoryLog = async (req, res, next) => {
       [ingredient_id, change_type, quantity, note, id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Inventory log not found' });
+      return res.status(404).json({ error: 'Không tìm thấy nhật ký kho' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -102,7 +102,7 @@ exports.deleteInventoryLog = async (req, res, next) => {
     const shop_id = req.user.shop_id;
     const result = await db.query('DELETE FROM inventory_logs WHERE id = $1 AND shop_id = $2 RETURNING id', [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Inventory log not found' });
+      return res.status(404).json({ error: 'Không tìm thấy nhật ký kho' });
     }
     res.json({ message: 'Inventory log deleted successfully' });
   } catch (error) {

@@ -33,7 +33,7 @@ exports.getAllOrders = async (req, res, next) => {
       // Allow shop (API key) access only when a specific customer_id is provided
       const customerIdFromQuery = req.query.customer_id;
       if (!customerIdFromQuery) {
-        return res.status(403).json({ error: 'customer_id query parameter required for API key access' });
+        return res.status(403).json({ error: 'Cần có tham số customer_id để truy cập bằng API key' });
       }
       query = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
                FROM orders o
@@ -71,6 +71,67 @@ exports.getAllOrders = async (req, res, next) => {
   }
 };
 
+exports.searchOrders = async (req, res, next) => {
+  try {
+    const shop_id = req.user.shop_id;
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      return exports.getAllOrders(req, res, next);
+    }
+    const like = `%${q}%`;
+
+    // Mirror getAllOrders' role-based scoping - a customer must only be able to search
+    // their own orders, and API-key ("shop") access still needs an explicit customer_id.
+    let scopeClause = '';
+    let scopeValues = [shop_id, like];
+    if (req.user.role === 'customer') {
+      const customerId = await getCustomerIdForUser(req.user.id, shop_id);
+      if (!customerId) {
+        return res.json([]);
+      }
+      scopeClause = 'AND o.customer_id = $3';
+      scopeValues.push(customerId);
+    } else if (req.user.role === 'shop') {
+      const customerIdFromQuery = req.query.customer_id;
+      if (!customerIdFromQuery) {
+        return res.status(403).json({ error: 'Cần có tham số customer_id để truy cập bằng API key' });
+      }
+      scopeClause = 'AND o.customer_id = $3';
+      scopeValues.push(Number(customerIdFromQuery));
+    }
+
+    const result = await db.query(
+      `SELECT DISTINCT o.*, c.name AS customer_name, c.phone AS customer_phone
+       FROM orders o
+       LEFT JOIN customers c ON o.customer_id = c.id
+       LEFT JOIN order_items oi ON oi.order_id = o.id
+       LEFT JOIN products p ON oi.product_id = p.id
+       WHERE o.shop_id = $1
+         AND (o.order_code ILIKE $2 OR c.name ILIKE $2 OR c.phone ILIKE $2 OR p.name ILIKE $2)
+         ${scopeClause}
+       ORDER BY o.created_at DESC`,
+      scopeValues
+    );
+
+    const ordersWithItems = await Promise.all(
+      result.rows.map(async (order) => {
+        const itemsResult = await db.query(
+          `SELECT oi.*, p.name AS product_name, p.image_url AS product_image
+           FROM order_items oi
+           LEFT JOIN products p ON oi.product_id = p.id AND p.shop_id = $2
+           WHERE oi.order_id = $1`,
+          [order.id, shop_id]
+        );
+        return { ...order, order_items: itemsResult.rows };
+      })
+    );
+
+    res.json(ordersWithItems);
+  } catch (error) {
+    next(error);
+  }
+};
+
 exports.getOrderById = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -81,7 +142,7 @@ exports.getOrderById = async (req, res, next) => {
     if (req.user.role === 'customer') {
       const customerId = await getCustomerIdForUser(req.user.id, shop_id);
       if (!customerId) {
-        return res.status(404).json({ error: 'Order not found' });
+        return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
       }
       orderQuery = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
                     FROM orders o
@@ -92,7 +153,7 @@ exports.getOrderById = async (req, res, next) => {
       // Allow API key access when customer_id query param is provided
       const customerIdFromQuery = req.query.customer_id;
       if (!customerIdFromQuery) {
-        return res.status(403).json({ error: 'customer_id query parameter required for API key access' });
+        return res.status(403).json({ error: 'Cần có tham số customer_id để truy cập bằng API key' });
       }
       orderQuery = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
                     FROM orders o
@@ -109,7 +170,7 @@ exports.getOrderById = async (req, res, next) => {
 
     const orderResult = await db.query(orderQuery, orderValues);
     if (orderResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
     const itemsResult = await db.query(
       `SELECT oi.*, p.name AS product_name, p.image_url AS product_image, pv.name AS variant_name
@@ -159,7 +220,7 @@ exports.createOrder = async (req, res, next) => {
       await client.query('UPDATE promotions SET used_count = used_count + 1 WHERE id = $1', [promotion_id]);
     }
 
-    const validShippingFee = Number(shipping_fee) || 0;
+    const validShippingFee = Math.round(Number(shipping_fee) || 0);
     const total_price = subtotal - discount_amount + validShippingFee;
 
     // Handle customer_id - use null if not provided or invalid
@@ -220,11 +281,12 @@ exports.updateOrder = async (req, res, next) => {
                     order_code = $4, delivery_time = $5
                    WHERE id = $6 AND shop_id = $7 RETURNING *`;
     const result = await db.query(query, [
-      customer_id, shipping_address, actual_shipping_fee === undefined ? null : actual_shipping_fee,
+      customer_id, shipping_address,
+      actual_shipping_fee === undefined || actual_shipping_fee === null ? null : Math.round(Number(actual_shipping_fee)),
       order_code, delivery_time || null, id, shop_id,
     ]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -240,7 +302,7 @@ exports.deleteOrder = async (req, res, next) => {
     const query = 'DELETE FROM orders WHERE id = $1 AND shop_id = $2 RETURNING id';
     const result = await db.query(query, [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
     res.json({ message: 'Order deleted successfully' });
   } catch (error) {
@@ -347,9 +409,10 @@ const STATUS_TRANSITIONS = {
 //   packs -> raw stock, via the shared 3-tier allocateInventoryForOrderItem), freezes
 //   cost_price per line and orders.total_cost (food/recipe cost). Also deducts any packaging
 //   materials (vật tư - cups, boxes, bags, ...) staff records as used for this order, which
-//   become orders.total_expense (a separate cost bucket from recipe ingredients), and records
-//   the actual shipping fee if given. Throws (insufficient) if stock can't cover it.
-// - shipping -> completed: recognizes revenue (customers.total_spent) and computes profit as
+//   become orders.total_expense (a separate cost bucket from recipe ingredients). Throws
+//   (insufficient) if stock can't cover it.
+// - shipping -> completed: records the actual shipping fee (only known once delivered),
+//   recognizes revenue (customers.total_spent) and computes profit as
 //   total_price - total_cost - total_expense - actual_shipping_fee.
 // - * -> cancelled: reverses inventory (including packaging materials) only if it was actually
 //   deducted (i.e. previous status was 'shipping'; a cancel straight from 'pending' never
@@ -424,14 +487,15 @@ const changeOrderStatus = async (client, { id, shop_id, trang_thai, order, actua
       }
     }
 
-    const validActualShippingFee = actual_shipping_fee !== undefined && actual_shipping_fee !== null && actual_shipping_fee !== ''
-      ? Number(actual_shipping_fee) : null;
-
-    await client.query(
-      'UPDATE orders SET total_expense = $1, actual_shipping_fee = COALESCE($2, actual_shipping_fee) WHERE id = $3',
-      [materialsCost, validActualShippingFee, id]
-    );
+    // orders.total_expense is INTEGER but packaging_materials.avg_price is FLOAT, so round.
+    await client.query('UPDATE orders SET total_expense = $1 WHERE id = $2', [Math.round(materialsCost), id]);
   } else if (trang_thai === 'completed') {
+    const validActualShippingFee = actual_shipping_fee !== undefined && actual_shipping_fee !== null && actual_shipping_fee !== ''
+      ? Math.round(Number(actual_shipping_fee)) : null;
+    if (validActualShippingFee !== null) {
+      await client.query('UPDATE orders SET actual_shipping_fee = $1 WHERE id = $2', [validActualShippingFee, id]);
+    }
+
     if (order.customer_id) {
       await client.query('UPDATE customers SET total_spent = total_spent + $1 WHERE id = $2', [order.total_price, order.customer_id]);
     }
@@ -468,7 +532,7 @@ exports.updateOrderStatus = async (req, res, next) => {
     const orderCheck = await client.query('SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE', [id, shop_id]);
     if (orderCheck.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
 
     const updatedOrder = await changeOrderStatus(client, {
@@ -502,7 +566,7 @@ exports.processOrder = async (req, res, next) => {
     const orderCheck = await client.query('SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE', [id, shop_id]);
     if (orderCheck.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Order not found' });
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
     const order = orderCheck.rows[0];
     if (order.status !== 'pending') {

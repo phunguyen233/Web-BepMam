@@ -84,7 +84,7 @@ exports.createBatch = async (req, res, next) => {
     );
     if (variantResult.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Variant not found' });
+      return res.status(404).json({ error: 'Không tìm thấy biến thể sản phẩm' });
     }
     const { variant_name, product_name } = variantResult.rows[0];
 
@@ -107,10 +107,12 @@ exports.createBatch = async (req, res, next) => {
     const codeResult = await client.query(codeQuery, [shop_id]);
     const batch_code = 'PKG' + codeResult.rows[0].next_number.toString();
 
+    // packaging_batches.unit_cost is INTEGER but plan.unitCost is derived from ingredients.avg_price
+    // (FLOAT), so it's almost always fractional - round it (VND has no sub-unit anyway).
     const batchResult = await client.query(
       `INSERT INTO packaging_batches (batch_code, product_variant_id, quantity, remaining_quantity, unit_cost, shop_id, status)
        VALUES ($1, $2, $3, $3, $4, $5, 'active') RETURNING *`,
-      [batch_code, product_variant_id, Number(quantity), plan.unitCost, shop_id]
+      [batch_code, product_variant_id, Number(quantity), Math.round(plan.unitCost), shop_id]
     );
     const batch = batchResult.rows[0];
 
@@ -152,7 +154,7 @@ exports.deleteBatch = async (req, res, next) => {
     );
     if (batchResult.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Batch not found' });
+      return res.status(404).json({ error: 'Không tìm thấy lô đóng gói' });
     }
     const batch = batchResult.rows[0];
 

@@ -102,21 +102,21 @@ exports.registerAdmin = async (req, res, next) => {
 
     // Validate input
     if (!name || !email || !password || !shop_name) {
-      return res.status(400).json({ error: 'Name, email, password, and shop_name are required' });
+      return res.status(400).json({ error: 'Tên, email, mật khẩu và tên cửa hàng là bắt buộc' });
     }
 
     if (!validateEmail(email)) {
-      return res.status(400).json({ error: 'Invalid email format' });
+      return res.status(400).json({ error: 'Định dạng email không hợp lệ' });
     }
 
     if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự' });
     }
 
     // Kiểm tra email đã tồn tại
     const existingUser = await db.query('SELECT id FROM users WHERE email = $1', [email]);
     if (existingUser.rows.length > 0) {
-      return res.status(409).json({ error: 'Email already registered' });
+      return res.status(409).json({ error: 'Email đã được đăng ký' });
     }
 
     // Hash password
@@ -179,22 +179,22 @@ exports.register = async (req, res, next) => {
 
     // Validate input
     if (!userName || !email || !userPassword) {
-      return res.status(400).json({ error: 'Name, email, and password are required' });
+      return res.status(400).json({ error: 'Tên, email và mật khẩu là bắt buộc' });
     }
 
     if (!validateEmail(email)) {
-      return res.status(400).json({ error: 'Invalid email format' });
+      return res.status(400).json({ error: 'Định dạng email không hợp lệ' });
     }
 
     if (userPassword.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự' });
     }
 
     let resolvedShopId = null;
     if (apiKeyHeader) {
       resolvedShopId = await getShopIdFromApiKey(apiKeyHeader);
       if (!resolvedShopId) {
-        return res.status(401).json({ error: 'Invalid shop API key' });
+        return res.status(401).json({ error: 'API key cửa hàng không hợp lệ' });
       }
     } else if (shop_id && api_key) {
       const shopExists = await db.query(
@@ -202,17 +202,17 @@ exports.register = async (req, res, next) => {
         [shop_id, api_key]
       );
       if (shopExists.rows.length === 0) {
-        return res.status(401).json({ error: 'Invalid shop credentials' });
+        return res.status(401).json({ error: 'Thông tin xác thực cửa hàng không hợp lệ' });
       }
       resolvedShopId = shop_id;
     } else {
-      return res.status(400).json({ error: 'Shop API key is required to register a customer' });
+      return res.status(400).json({ error: 'Cần có API key cửa hàng để đăng ký khách hàng' });
     }
 
     // Kiểm tra email đã tồn tại
     const existingUser = await db.query('SELECT id FROM users WHERE email = $1', [email]);
     if (existingUser.rows.length > 0) {
-      return res.status(409).json({ error: 'Email already registered' });
+      return res.status(409).json({ error: 'Email đã được đăng ký' });
     }
 
     // Hash password
@@ -257,7 +257,7 @@ exports.login = async (req, res, next) => {
 
     // Validate input
     if (!identifier || !userPassword) {
-      return res.status(400).json({ error: 'Email/username and password are required' });
+      return res.status(400).json({ error: 'Email/tên đăng nhập và mật khẩu là bắt buộc' });
     }
 
     let user;
@@ -266,7 +266,7 @@ exports.login = async (req, res, next) => {
     if (apiKeyHeader) {
       resolvedShopId = await getShopIdFromApiKey(apiKeyHeader);
       if (!resolvedShopId) {
-        return res.status(401).json({ error: 'Invalid shop API key' });
+        return res.status(401).json({ error: 'API key cửa hàng không hợp lệ' });
       }
 
       // Tìm user theo email hoặc tên đăng nhập trong cùng shop
@@ -275,13 +275,13 @@ exports.login = async (req, res, next) => {
         [identifier, resolvedShopId]
       );
       if (result.rows.length === 0) {
-        return res.status(401).json({ error: 'Invalid credentials or wrong shop' });
+        return res.status(401).json({ error: 'Sai thông tin đăng nhập hoặc không đúng cửa hàng' });
       }
 
       user = result.rows[0];
 
       if (user.role !== 'customer') {
-        return res.status(403).json({ error: 'Only customer accounts can login here' });
+        return res.status(403).json({ error: 'Chỉ tài khoản khách hàng mới được đăng nhập tại đây' });
       }
     } else {
       // Admin login from admin frontend does not require shop API key
@@ -290,13 +290,13 @@ exports.login = async (req, res, next) => {
         [identifier]
       );
       if (result.rows.length === 0) {
-        return res.status(401).json({ error: 'Invalid email or password' });
+        return res.status(401).json({ error: 'Email hoặc mật khẩu không đúng' });
       }
 
       user = result.rows[0];
 
       if (user.role !== 'admin' && user.role !== 'superadmin' && user.role !== 'staff') {
-        return res.status(403).json({ error: 'Only admin, staff, or superadmin accounts can login here' });
+        return res.status(403).json({ error: 'Chỉ tài khoản quản trị viên, nhân viên hoặc superadmin mới được đăng nhập tại đây' });
       }
 
       resolvedShopId = user.shop_id;
@@ -305,7 +305,7 @@ exports.login = async (req, res, next) => {
     // Kiểm tra password
     const isPasswordValid = await bcrypt.compare(userPassword, user.password);
     if (!isPasswordValid) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+      return res.status(401).json({ error: 'Email hoặc mật khẩu không đúng' });
     }
 
     // Tạo JWT token
@@ -413,14 +413,14 @@ exports.verifyToken = (req, res, next) => {
   try {
     const token = req.headers.authorization?.split(' ')[1];
     if (!token) {
-      return res.status(401).json({ error: 'No token provided' });
+      return res.status(401).json({ error: 'Không có token xác thực' });
     }
 
     const decoded = jwt.verify(token, JWT_SECRET);
     req.user = decoded;
     next();
   } catch (error) {
-    return res.status(401).json({ error: 'Invalid or expired token' });
+    return res.status(401).json({ error: 'Token không hợp lệ hoặc đã hết hạn' });
   }
 };
 
@@ -429,18 +429,18 @@ exports.verifyApiKey = async (req, res, next) => {
   try {
     const apiKey = req.headers['x-api-key'];
     if (!apiKey) {
-      return res.status(401).json({ error: 'API key required' });
+      return res.status(401).json({ error: 'Cần có API key' });
     }
 
     const result = await db.query('SELECT id FROM shops WHERE api_key = $1', [apiKey]);
     if (result.rows.length === 0) {
-      return res.status(401).json({ error: 'Invalid API key' });
+      return res.status(401).json({ error: 'API key không hợp lệ' });
     }
 
     req.shopId = result.rows[0].id;
     next();
   } catch (error) {
-    return res.status(401).json({ error: 'Invalid API key' });
+    return res.status(401).json({ error: 'API key không hợp lệ' });
   }
 };
 
@@ -450,7 +450,7 @@ exports.getCurrentShopApiKey = async (req, res, next) => {
     const { user } = req;
     
     if (!user || !user.shop_id) {
-      return res.status(404).json({ error: 'User has no shop' });
+      return res.status(404).json({ error: 'Người dùng chưa có cửa hàng' });
     }
 
     const result = await db.query(
@@ -459,7 +459,7 @@ exports.getCurrentShopApiKey = async (req, res, next) => {
     );
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Shop not found' });
+      return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
 
     res.json(result.rows[0]);
@@ -474,7 +474,7 @@ exports.regenerateApiKey = async (req, res, next) => {
     const { user } = req;
     
     if (!user || !user.shop_id) {
-      return res.status(404).json({ error: 'User has no shop' });
+      return res.status(404).json({ error: 'Người dùng chưa có cửa hàng' });
     }
 
     const newApiKey = generateApiKey();
@@ -485,7 +485,7 @@ exports.regenerateApiKey = async (req, res, next) => {
     );
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Shop not found' });
+      return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
 
     res.json(result.rows[0]);
@@ -498,7 +498,7 @@ exports.getStaffs = async (req, res, next) => {
   try {
     const shopId = req.user?.shop_id;
     if (!shopId) {
-      return res.status(400).json({ error: 'Shop ID is required' });
+      return res.status(400).json({ error: 'Cần có mã cửa hàng' });
     }
     const result = await db.query(
       'SELECT id, name, email, role, shop_id, created_at FROM users WHERE role = $1 AND shop_id = $2 ORDER BY created_at DESC',
@@ -524,7 +524,7 @@ exports.getUserById = async (req, res, next) => {
     const { id } = req.params;
     const result = await db.query('SELECT id, name, email, role, shop_id, created_at FROM users WHERE id = $1', [id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'Không tìm thấy người dùng' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -538,18 +538,18 @@ exports.createStaff = async (req, res, next) => {
     const tokenShopId = req.user?.shop_id;
 
     if (!tokenShopId) {
-      return res.status(400).json({ error: 'Shop ID is required to create a staff account' });
+      return res.status(400).json({ error: 'Cần có mã cửa hàng để tạo tài khoản nhân viên' });
     }
     if (!name || !email || !password) {
-      return res.status(400).json({ error: 'Name, email, and password are required' });
+      return res.status(400).json({ error: 'Tên, email và mật khẩu là bắt buộc' });
     }
 
     if (!validateEmail(email)) {
-      return res.status(400).json({ error: 'Invalid email format' });
+      return res.status(400).json({ error: 'Định dạng email không hợp lệ' });
     }
 
     if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự' });
     }
 
     const existingUser = await db.query('SELECT id FROM users WHERE email = $1', [email]);
@@ -579,19 +579,19 @@ exports.updateStaff = async (req, res, next) => {
     // Lấy thông tin user cần update
     const userResult = await db.query('SELECT * FROM users WHERE id = $1', [id]);
     if (userResult.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'Không tìm thấy người dùng' });
     }
 
     const targetUser = userResult.rows[0];
 
     // Chỉ cho phép update nhân viên trong shop của admin
     if (targetUser.shop_id !== tokenShopId) {
-      return res.status(403).json({ error: 'Cannot update user from different shop' });
+      return res.status(403).json({ error: 'Không thể cập nhật người dùng thuộc cửa hàng khác' });
     }
 
     // Không cho phép thay đổi role của admin hoặc superadmin
     if (targetUser.role === 'admin' || targetUser.role === 'superadmin') {
-      return res.status(403).json({ error: 'Cannot modify admin or superadmin accounts' });
+      return res.status(403).json({ error: 'Không thể chỉnh sửa tài khoản quản trị viên hoặc superadmin' });
     }
 
     // Nếu role được gửi, chỉ allow role = 'staff' hoặc 'customer'
@@ -599,7 +599,7 @@ exports.updateStaff = async (req, res, next) => {
     if (role && (role === 'staff' || role === 'customer')) {
       finalRole = role;
     } else if (role) {
-      return res.status(400).json({ error: 'Invalid role. Only staff and customer are allowed' });
+      return res.status(400).json({ error: 'Vai trò không hợp lệ. Chỉ cho phép nhân viên hoặc khách hàng' });
     }
 
     const result = await db.query(
@@ -621,19 +621,19 @@ exports.deleteStaff = async (req, res, next) => {
     // Lấy thông tin user cần xóa
     const userResult = await db.query('SELECT * FROM users WHERE id = $1', [id]);
     if (userResult.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'Không tìm thấy người dùng' });
     }
 
     const targetUser = userResult.rows[0];
 
     // Chỉ cho phép xóa nhân viên trong shop của admin
     if (targetUser.shop_id !== tokenShopId) {
-      return res.status(403).json({ error: 'Cannot delete user from different shop' });
+      return res.status(403).json({ error: 'Không thể xóa người dùng thuộc cửa hàng khác' });
     }
 
     // Không cho phép xóa admin hoặc superadmin
     if (targetUser.role === 'admin' || targetUser.role === 'superadmin') {
-      return res.status(403).json({ error: 'Cannot delete admin or superadmin accounts' });
+      return res.status(403).json({ error: 'Không thể xóa tài khoản quản trị viên hoặc superadmin' });
     }
 
     const result = await db.query('DELETE FROM users WHERE id = $1 RETURNING id', [id]);

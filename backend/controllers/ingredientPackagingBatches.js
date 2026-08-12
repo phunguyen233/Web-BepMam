@@ -131,7 +131,7 @@ exports.deleteBatch = async (req, res, next) => {
     );
     if (batchResult.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Batch not found' });
+      return res.status(404).json({ error: 'Không tìm thấy lô đóng gói' });
     }
     const batch = batchResult.rows[0];
 

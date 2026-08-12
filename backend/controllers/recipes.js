@@ -31,7 +31,7 @@ exports.getRecipeById = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Recipe not found' });
+      return res.status(404).json({ error: 'Không tìm thấy công thức' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -52,7 +52,7 @@ exports.createRecipe = async (req, res, next) => {
       [product_variant_id, shop_id]
     );
     if (variantCheck.rows.length === 0) {
-      return res.status(400).json({ error: 'Variant not found or does not belong to your shop' });
+      return res.status(400).json({ error: 'Biến thể sản phẩm không tồn tại hoặc không thuộc cửa hàng của bạn' });
     }
 
     const result = await db.query('INSERT INTO recipes (product_variant_id) VALUES ($1) RETURNING *', [product_variant_id]);
@@ -80,7 +80,7 @@ exports.updateRecipe = async (req, res, next) => {
       [id, shop_id]
     );
     if (recipeCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Recipe not found' });
+      return res.status(404).json({ error: 'Không tìm thấy công thức' });
     }
 
     const result = await db.query('UPDATE recipes SET product_variant_id = $1 WHERE id = $2 RETURNING *', [product_variant_id, id]);
@@ -107,12 +107,12 @@ exports.deleteRecipe = async (req, res, next) => {
       [id, shop_id]
     );
     if (recipeCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Recipe not found' });
+      return res.status(404).json({ error: 'Không tìm thấy công thức' });
     }
 
     const result = await db.query('DELETE FROM recipes WHERE id = $1 RETURNING id', [id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Recipe not found' });
+      return res.status(404).json({ error: 'Không tìm thấy công thức' });
     }
     res.json({ message: 'Recipe deleted successfully' });
   } catch (error) {

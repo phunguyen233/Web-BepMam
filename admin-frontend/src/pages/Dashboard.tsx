@@ -169,12 +169,20 @@ const Dashboard: React.FC = () => {
   useEffect(() => {
     const fetchAllDashboardData = async () => {
       setIsFetching(true);
+      const reportFailure = (label: string) => (err: any) => {
+        console.error(`Error fetching ${label}:`, err);
+        notification.error({
+          message: `Lỗi khi tải ${label}`,
+          description: err?.response?.data?.error || err?.response?.data?.message || `Không thể tải dữ liệu ${label}, số liệu trên trang có thể chưa đầy đủ.`,
+        });
+        return [];
+      };
       try {
         const [resIng, resProd, resOrder, resCust] = await Promise.all([
-          ingredientAPI.getAll().catch(() => []),
-          productAPI.getAll().catch(() => []),
-          orderAPI.getAll().catch(() => []),
-          customerAPI.getAll().catch(() => [])
+          ingredientAPI.getAll().catch(reportFailure('nguyên liệu')),
+          productAPI.getAll().catch(reportFailure('sản phẩm')),
+          orderAPI.getAll().catch(reportFailure('đơn hàng')),
+          customerAPI.getAll().catch(reportFailure('khách hàng')),
         ]);
         setRawIngredients(Array.isArray(resIng) ? resIng : []);
         setRawProducts(Array.isArray(resProd) ? resProd : []);

@@ -22,7 +22,7 @@ exports.getPromotionById = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Promotion not found' });
+      return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -101,7 +101,7 @@ exports.updatePromotion = async (req, res, next) => {
 
     const existing = await db.query('SELECT * FROM promotions WHERE id = $1 AND shop_id = $2', [id, shop_id]);
     if (existing.rows.length === 0) {
-      return res.status(404).json({ error: 'Promotion not found' });
+      return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });
     }
     const current = existing.rows[0];
 
@@ -145,7 +145,7 @@ exports.togglePromotion = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Promotion not found' });
+      return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });
     }
     res.json(result.rows[0]);
   } catch (error) {

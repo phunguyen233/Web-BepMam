@@ -13,7 +13,7 @@ exports.verifyToken = (req, res, next) => {
     const token = req.headers.authorization?.split(' ')[1];
 
     if (!token) {
-      return res.status(401).json({ error: 'No token provided' });
+      return res.status(401).json({ error: 'Không có token xác thực' });
     }
 
     const decoded = jwt.verify(token, JWT_SECRET);
@@ -29,7 +29,7 @@ exports.verifyToken = (req, res, next) => {
 
     next();
   } catch (error) {
-    return res.status(401).json({ error: 'Invalid token' });
+    return res.status(401).json({ error: 'Token không hợp lệ' });
   }
 };
 
@@ -43,14 +43,14 @@ exports.verifyAdminToken = (req, res, next) => {
     const token = authHeader?.split(' ')[1];
 
     if (!token) {
-      return res.status(401).json({ error: 'No token provided' });
+      return res.status(401).json({ error: 'Không có token xác thực' });
     }
 
     const decoded = jwt.verify(token, JWT_SECRET);
     console.log('verifyAdminToken decoded:', decoded);
     
     if (decoded.role !== 'admin' && decoded.role !== 'superadmin') {
-      return res.status(403).json({ error: 'Only admin or superadmin can access this' });
+      return res.status(403).json({ error: 'Chỉ quản trị viên hoặc superadmin mới được truy cập' });
     }
 
     req.user = {
@@ -63,7 +63,7 @@ exports.verifyAdminToken = (req, res, next) => {
 
     next();
   } catch (error) {
-    return res.status(401).json({ error: 'Invalid token' });
+    return res.status(401).json({ error: 'Token không hợp lệ' });
   }
 };
 
@@ -75,13 +75,13 @@ exports.verifyApiKey = (req, res, next) => {
     const apiKey = req.headers['x-api-key'];
 
     if (!apiKey) {
-      return res.status(401).json({ error: 'No API key provided' });
+      return res.status(401).json({ error: 'Không có API key' });
     }
 
     const db = require('../config/db');
     db.query('SELECT * FROM shops WHERE api_key = $1', [apiKey], (err, result) => {
       if (err || result.rows.length === 0) {
-        return res.status(401).json({ error: 'Invalid API key' });
+        return res.status(401).json({ error: 'API key không hợp lệ' });
       }
 
       req.shop = result.rows[0];
@@ -92,7 +92,7 @@ exports.verifyApiKey = (req, res, next) => {
       next();
     });
   } catch (error) {
-    return res.status(401).json({ error: 'Invalid API key' });
+    return res.status(401).json({ error: 'API key không hợp lệ' });
   }
 };
 
@@ -125,7 +125,7 @@ exports.verifyTokenOrApiKey = async (req, res, next) => {
     if (apiKey) {
       const result = await db.query('SELECT * FROM shops WHERE api_key = $1', [apiKey]);
       if (result.rows.length === 0) {
-        return res.status(401).json({ error: 'Invalid API key' });
+        return res.status(401).json({ error: 'API key không hợp lệ' });
       }
       req.shop = result.rows[0];
       req.user = {
@@ -135,8 +135,8 @@ exports.verifyTokenOrApiKey = async (req, res, next) => {
       return next();
     }
 
-    return res.status(401).json({ error: 'Authentication required' });
+    return res.status(401).json({ error: 'Cần đăng nhập để tiếp tục' });
   } catch (error) {
-    return res.status(401).json({ error: 'Invalid authentication' });
+    return res.status(401).json({ error: 'Xác thực không hợp lệ' });
   }
 };

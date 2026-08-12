@@ -29,7 +29,7 @@ exports.getPackagingMaterialLogById = async (req, res, next) => {
       [id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Packaging material log not found' });
+      return res.status(404).json({ error: 'Không tìm thấy nhật ký vật tư đóng gói' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -52,7 +52,7 @@ exports.createPackagingMaterialLog = async (req, res, next) => {
     // Verify packaging material belongs to this shop
     const materialCheck = await db.query('SELECT id FROM packaging_materials WHERE id = $1 AND shop_id = $2', [packaging_material_id, shop_id]);
     if (materialCheck.rows.length === 0) {
-      return res.status(400).json({ error: 'Packaging material not found or does not belong to your shop' });
+      return res.status(400).json({ error: 'Vật tư đóng gói không tồn tại hoặc không thuộc cửa hàng của bạn' });
     }
 
     const result = await db.query(
@@ -88,7 +88,7 @@ exports.updatePackagingMaterialLog = async (req, res, next) => {
       [packaging_material_id, change_type, quantity, note, id, shop_id]
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Packaging material log not found' });
+      return res.status(404).json({ error: 'Không tìm thấy nhật ký vật tư đóng gói' });
     }
     res.json(result.rows[0]);
   } catch (error) {
@@ -102,7 +102,7 @@ exports.deletePackagingMaterialLog = async (req, res, next) => {
     const shop_id = req.user.shop_id;
     const result = await db.query('DELETE FROM packaging_material_logs WHERE id = $1 AND shop_id = $2 RETURNING id', [id, shop_id]);
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Packaging material log not found' });
+      return res.status(404).json({ error: 'Không tìm thấy nhật ký vật tư đóng gói' });
     }
     res.json({ message: 'Packaging material log deleted successfully' });
   } catch (error) {

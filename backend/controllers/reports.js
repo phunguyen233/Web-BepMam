@@ -680,7 +680,7 @@ exports.getReport = async (req, res, next) => {
         rows = await getRecipesReport(shop_id, type, filters);
         break;
       default:
-        return res.status(400).json({ error: 'Unknown report type' });
+        return res.status(400).json({ error: 'Loại báo cáo không xác định' });
     }
 
     res.json(rows);

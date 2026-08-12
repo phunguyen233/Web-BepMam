@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { Layout, Button, Avatar, Dropdown } from "antd";
+import { Layout, Button, Avatar, Dropdown, message } from "antd";
 import { 
   MenuFoldOutlined, 
   MenuUnfoldOutlined, 
@@ -28,10 +28,10 @@ export default function Header() {
   // Hàm xử lý khi bấm nút "Xem cửa hàng"
   const handleViewShop = () => {
     if (user && user.shop_id) {
-      // Mở sang web khách hàng cổng 3001, tự động gài ID vào link
-      window.open(`http://localhost:3001?shop_id=${user.shop_id}`, '_blank');
+      // Mở sang web khách hàng đã deploy, tự động gài ID vào link
+      window.open(`https://bepmam-shop.vercel.app/?shop_id=${user.shop_id}`, '_blank');
     } else {
-      alert('Tài khoản này chưa được liên kết với cửa hàng nào!');
+      message.error('Tài khoản này chưa được liên kết với cửa hàng nào!');
     }
   };
 

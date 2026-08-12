@@ -80,12 +80,12 @@ app.use('/api/packaging-material-logs', verifyAdminToken, packagingMaterialLogsR
 app.use('/api/promotions', verifyAdminToken, promotionsRoutes);
 
 app.use((req, res) => {
-  res.status(404).json({ error: 'Resource not found' });
+  res.status(404).json({ error: 'Không tìm thấy tài nguyên' });
 });
 
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+  res.status(err.status || 500).json({ error: err.message || 'Lỗi hệ thống, vui lòng thử lại sau' });
 });
 
 const port = process.env.PORT || 4000;

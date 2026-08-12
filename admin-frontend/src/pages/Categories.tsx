@@ -22,9 +22,9 @@ const Categories: React.FC = () => {
       setInitialLoading(true);
       const data = await categoryAPI.getAll();
       setCategories(data || []);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error fetching categories:", err);
-      message.error("Lỗi khi tải danh mục");
+      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải danh mục, vui lòng thử tải lại trang.");
     } finally {
       setInitialLoading(false);
     }
@@ -53,7 +53,7 @@ const Categories: React.FC = () => {
       setCurrentId(null);
       await fetchCategories();
     } catch (err: any) {
-      message.error(err?.response?.data?.message || "Lỗi khi lưu danh mục");
+      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lưu danh mục, vui lòng thử lại.");
     } finally {
       setLoading(false);
     }
@@ -72,7 +72,7 @@ const Categories: React.FC = () => {
       message.success("Xóa danh mục thành công!");
       await fetchCategories();
     } catch (err: any) {
-      message.error(err?.response?.data?.message || "Lỗi khi xóa danh mục");
+      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi xóa danh mục, vui lòng thử lại.");
     }
   };
 

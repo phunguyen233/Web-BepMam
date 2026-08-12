@@ -33,7 +33,6 @@ const Orders = () => {
     const [showAddModal, setShowAddModal] = useState(false);
     const [customers, setCustomers] = useState<any[]>([]);
     const [products, setProducts] = useState<any[]>([]);
-    const [actualShippingFeeInput, setActualShippingFeeInput] = useState<number | null>(null);
 
     // add order form state
     const [customerMode, setCustomerMode] = useState<'existing' | 'new'>('existing');
@@ -55,11 +54,15 @@ const Orders = () => {
     // "Xác nhận xử lý (trừ kho)" modal state - pending -> shipping transition
     const [processingOrder, setProcessingOrder] = useState<Order | null>(null);
     const [packagingMaterials, setPackagingMaterials] = useState<PackagingMaterial[]>([]);
-    const [processActualShippingFee, setProcessActualShippingFee] = useState<number | null>(null);
     const [processMaterialLines, setProcessMaterialLines] = useState<Array<{ packaging_material_id: number; name: string; unit_symbol?: string; quantity: number }>>([]);
     const [processSelectedMaterial, setProcessSelectedMaterial] = useState<number | undefined>(undefined);
     const [processSelectedQty, setProcessSelectedQty] = useState<number>(1);
     const [processSubmitting, setProcessSubmitting] = useState(false);
+
+    // "Hoàn thành đơn" modal state - shipping -> completed transition
+    const [completingOrder, setCompletingOrder] = useState<Order | null>(null);
+    const [completeActualShippingFee, setCompleteActualShippingFee] = useState<number | null>(null);
+    const [completeSubmitting, setCompleteSubmitting] = useState(false);
 
     const statusLabels: Record<string, string> = {
         pending: "Chờ xác nhận",
@@ -73,9 +76,9 @@ const Orders = () => {
             setLoading(true);
             const data = await orderAPI.getAll();
             setOrders(data);
-        } catch (err) {
+        } catch (err: any) {
             console.error(err);
-            message.error("Lỗi khi lấy đơn hàng");
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách đơn hàng, vui lòng thử tải lại trang.");
         } finally {
             setLoading(false);
         }
@@ -90,8 +93,9 @@ const Orders = () => {
         try {
             const data = await customerAPI.getAll();
             setCustomers(data);
-        } catch (err) {
+        } catch (err: any) {
             console.error('Lỗi khi lấy khách hàng', err);
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách khách hàng, vui lòng thử lại.");
         }
     };
 
@@ -99,8 +103,9 @@ const Orders = () => {
         try {
             const data = await productAPI.getAll();
             setProducts(data);
-        } catch (err) {
+        } catch (err: any) {
             console.error('Lỗi khi lấy sản phẩm', err);
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách sản phẩm, vui lòng thử lại.");
         }
     };
 
@@ -108,8 +113,9 @@ const Orders = () => {
         try {
             const data = await packagingBatchAPI.getAll();
             setPackagingBatches(data || []);
-        } catch (err) {
+        } catch (err: any) {
             console.error('Lỗi khi lấy túi đóng gói', err);
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách túi đóng gói, vui lòng thử lại.");
         }
     };
 
@@ -121,9 +127,9 @@ const Orders = () => {
         try {
             const res = await orderAPI.search(query);
             setOrders(res);
-        } catch (err) {
+        } catch (err: any) {
             console.error(err);
-            message.error("Lỗi tìm kiếm");
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tìm kiếm đơn hàng, vui lòng thử lại.");
         }
     };
 
@@ -151,11 +157,11 @@ const Orders = () => {
         try {
             const data = await packagingMaterialAPI.getAll();
             setPackagingMaterials(data);
-        } catch (err) {
+        } catch (err: any) {
             console.error('Lỗi khi lấy vật tư', err);
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách vật tư, vui lòng thử lại.");
         }
         setProcessingOrder(order);
-        setProcessActualShippingFee(order.actual_shipping_fee ?? null);
         setProcessMaterialLines([]);
         setProcessSelectedMaterial(undefined);
         setProcessSelectedQty(1);
@@ -190,7 +196,6 @@ const Orders = () => {
         try {
             setProcessSubmitting(true);
             await orderAPI.updateStatus(processingOrder.id, 'shipping', {
-                actual_shipping_fee: processActualShippingFee,
                 packaging_materials: processMaterialLines.map(l => ({ packaging_material_id: l.packaging_material_id, quantity: l.quantity })),
             });
             message.success("Đã xác nhận xử lý đơn hàng và trừ kho");
@@ -211,6 +216,34 @@ const Orders = () => {
             }
         } finally {
             setProcessSubmitting(false);
+        }
+    };
+
+    const openCompleteModal = (order: Order) => {
+        setCompletingOrder(order);
+        setCompleteActualShippingFee(order.actual_shipping_fee ?? null);
+    };
+
+    const handleConfirmComplete = async () => {
+        if (!completingOrder?.id) return;
+        try {
+            setCompleteSubmitting(true);
+            await orderAPI.updateStatus(completingOrder.id, 'completed', {
+                actual_shipping_fee: completeActualShippingFee,
+            });
+            message.success("Đơn hàng đã hoàn thành");
+            const orderId = completingOrder.id;
+            setCompletingOrder(null);
+            fetchOrders();
+            if (detail?.id === orderId) {
+                const updated = await orderAPI.getById(orderId);
+                setDetail(updated);
+            }
+        } catch (err: any) {
+            const backendMessage = err?.response?.data?.error || err?.response?.data?.message;
+            message.error(backendMessage || "Lỗi khi hoàn thành đơn hàng");
+        } finally {
+            setCompleteSubmitting(false);
         }
     };
 
@@ -389,6 +422,8 @@ const Orders = () => {
               onClick: ({ key }) => {
                 if (key === 'shipping') {
                   openProcessModal(record);
+                } else if (key === 'completed') {
+                  openCompleteModal(record);
                 } else {
                   handleUpdateStatus(record.id!, key as OrderStatus);
                 }
@@ -524,22 +559,9 @@ const Orders = () => {
         try {
             const data = await orderAPI.getById(id);
             setDetail(data);
-            setActualShippingFeeInput(data.actual_shipping_fee ?? null);
-        } catch (err) {
-            console.error(err);
-            message.error("Lỗi khi lấy chi tiết");
-        }
-    };
-
-    const handleSaveActualShippingFee = async () => {
-        if (!detail?.id) return;
-        try {
-            await orderAPI.update(detail.id, { actual_shipping_fee: actualShippingFeeInput });
-            message.success("Đã lưu phí ship thực tế");
-            const updated = await orderAPI.getById(detail.id);
-            setDetail(updated);
         } catch (err: any) {
-            message.error(err?.response?.data?.error || "Lỗi khi lưu phí ship thực tế");
+            console.error(err);
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy chi tiết đơn hàng, vui lòng thử lại.");
         }
     };
 
@@ -719,7 +741,11 @@ const Orders = () => {
                                         key={opt.key}
                                         danger={opt.key === 'cancelled'}
                                         type={opt.key === 'cancelled' ? 'default' : 'primary'}
-                                        onClick={() => opt.key === 'shipping' ? openProcessModal(detail) : handleUpdateStatus(detail.id!, opt.key)}
+                                        onClick={() => {
+                                            if (opt.key === 'shipping') openProcessModal(detail);
+                                            else if (opt.key === 'completed') openCompleteModal(detail);
+                                            else handleUpdateStatus(detail.id!, opt.key);
+                                        }}
                                     >
                                         {opt.label}
                                     </Button>
@@ -827,18 +853,12 @@ const Orders = () => {
 
                                 <hr />
 
-                                <div style={{ marginBottom: 8 }}>
-                                    <span>Phí ship thực tế: </span>
-                                    <Space>
-                                        <InputNumber
-                                            min={0}
-                                            value={actualShippingFeeInput ?? undefined}
-                                            onChange={(v) => setActualShippingFeeInput(v)}
-                                            style={{ width: 120 }}
-                                        />
-                                        <Button size="small" onClick={handleSaveActualShippingFee}>Lưu</Button>
-                                    </Space>
-                                </div>
+                                <p style={{ color: "#6b7280" }}>
+                                    Phí ship thực tế:
+                                    <b style={{ float: "right" }}>
+                                        {detail.actual_shipping_fee != null ? `${detail.actual_shipping_fee.toLocaleString("vi-VN")}₫` : "Chưa nhập"}
+                                    </b>
+                                </p>
 
                                 {(detail.status === 'shipping' || detail.status === 'completed') && (
                                     <>
@@ -924,7 +944,7 @@ const Orders = () => {
             )}
         </Modal>
 
-            {/* Process Order Modal - pending -> shipping: deduct stock, record shipping fee + packaging materials used */}
+            {/* Process Order Modal - pending -> shipping: deduct stock + record packaging materials used */}
             <Modal
                 title={`Xác nhận xử lý đơn ${processingOrder?.order_code || ''}`}
                 open={!!processingOrder}
@@ -935,19 +955,10 @@ const Orders = () => {
                 width={650}
             >
                 <p style={{ color: '#6b7280' }}>
-                    Xác nhận sẽ trừ kho nguyên liệu / túi đóng gói theo công thức sản phẩm. Đồng thời ghi nhận phí ship thực tế và vật tư đóng gói đã dùng để tính chi phí và lợi nhuận cho đơn hàng này.
+                    Xác nhận sẽ trừ kho nguyên liệu / túi đóng gói theo công thức sản phẩm. Đồng thời ghi nhận vật tư đóng gói đã dùng để tính chi phí cho đơn hàng này.
                 </p>
 
                 <Form layout="vertical">
-                    <Form.Item label="Phí ship thực tế (không bắt buộc)">
-                        <InputNumber
-                            min={0}
-                            value={processActualShippingFee ?? undefined}
-                            onChange={(v) => setProcessActualShippingFee(v ?? null)}
-                            style={{ width: '100%' }}
-                        />
-                    </Form.Item>
-
                     <div style={{ border: '1px solid #d9d9d9', padding: 16, borderRadius: 6 }}>
                         <h4>Vật tư đóng gói đã sử dụng</h4>
                         {processMaterialLines.map((line, index) => (
@@ -997,6 +1008,31 @@ const Orders = () => {
                             <Button onClick={addProcessMaterialLine}>Thêm</Button>
                         </div>
                     </div>
+                </Form>
+            </Modal>
+
+            {/* Complete Order Modal - shipping -> completed: record actual shipping fee, then recognize revenue/profit */}
+            <Modal
+                title={`Hoàn thành đơn ${completingOrder?.order_code || ''}`}
+                open={!!completingOrder}
+                onCancel={() => setCompletingOrder(null)}
+                onOk={handleConfirmComplete}
+                okText="Xác nhận hoàn thành"
+                confirmLoading={completeSubmitting}
+                width={500}
+            >
+                <p style={{ color: '#6b7280' }}>
+                    Nhập phí ship thực tế đã trả cho đơn vị giao hàng để tính chi phí và lợi nhuận cho đơn hàng này.
+                </p>
+                <Form layout="vertical">
+                    <Form.Item label="Phí ship thực tế (không bắt buộc)">
+                        <InputNumber
+                            min={0}
+                            value={completeActualShippingFee ?? undefined}
+                            onChange={(v) => setCompleteActualShippingFee(v ?? null)}
+                            style={{ width: '100%' }}
+                        />
+                    </Form.Item>
                 </Form>
             </Modal>
 
