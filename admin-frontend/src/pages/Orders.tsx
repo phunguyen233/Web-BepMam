@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Table, Button, Modal, Form, Input, Select, Space, message, DatePicker, InputNumber, Tag, Card, Dropdown, Radio } from "antd";
-import { EyeOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, CarOutlined } from "@ant-design/icons";
+import { EyeOutlined, EditOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, CarOutlined } from "@ant-design/icons";
 import dayjs from 'dayjs';
 import { orderAPI, Order, OrderStatus } from "../api/orderAPI";
 import { productAPI } from "../api/productAPI";
@@ -32,6 +32,7 @@ const Orders = () => {
     const [selectedStatus, setSelectedStatus] = useState<'all' | OrderStatus>('all');
     const [detail, setDetail] = useState<Order | null>(null);
     const [showAddModal, setShowAddModal] = useState(false);
+    const [editingOrderId, setEditingOrderId] = useState<number | null>(null);
     const [customers, setCustomers] = useState<any[]>([]);
     const [products, setProducts] = useState<any[]>([]);
 
@@ -427,6 +428,16 @@ const Orders = () => {
           Xem chi tiết
         </Button>
 
+        {record.status === 'pending' && (
+          <Button
+            type="link"
+            icon={<EditOutlined />}
+            onClick={() => openEditModal(record)}
+          >
+            Sửa đơn
+          </Button>
+        )}
+
         {nextOptions.length > 0 && (
           <Dropdown
             menu={{
@@ -468,6 +479,36 @@ const Orders = () => {
     const openAddModal = async () => {
         await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches(), fetchStockSufficiency()]);
         resetAddOrderForm();
+        setEditingOrderId(null);
+        setShowAddModal(true);
+    };
+
+    // Reuses the same "Thêm đơn hàng" modal/form to edit a pending order - only allowed while
+    // status is 'pending' (mirrors the backend guard in updateOrder), since once "Xác nhận xử lý"
+    // deducts stock, the order's items are frozen against what was actually taken from inventory.
+    const openEditModal = async (order: Order) => {
+        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches(), fetchStockSufficiency()]);
+        setEditingOrderId(order.id || null);
+        setCustomerMode(order.customer_id ? 'existing' : 'walkin');
+        setSelectedCustomer(order.customer_id || undefined);
+        setNewCustomerName(order.customer_name || "");
+        setRecipientPhone(order.customer_phone || "");
+        setRecipientAddress(order.shipping_address || "");
+        setDeliveryTime(order.delivery_time || null);
+        setOrderItems((order.order_items || []).map(it => ({
+            ma_san_pham: it.product_id,
+            ten_san_pham: it.product_name,
+            ma_bien_the: it.product_variant_id || 0,
+            ten_bien_the: it.variant_name,
+            so_luong: it.quantity,
+            don_gia: it.price,
+        })));
+        setSelectedProduct(undefined);
+        setSelectedVariant(undefined);
+        setShippingFee(order.shipping_fee || 0);
+        setPromotionCodeInput(order.promotion_code || "");
+        setAppliedPromotion(order.promotion_code ? { code: order.promotion_code, discount_amount: order.discount_amount || 0 } : null);
+        setDetail(null);
         setShowAddModal(true);
     };
 
@@ -566,14 +607,24 @@ const Orders = () => {
                 }))
             };
 
-            await orderAPI.create(orderData);
-            message.success("Tạo đơn hàng thành công!");
+            if (editingOrderId) {
+                await orderAPI.update(editingOrderId, orderData);
+                message.success("Cập nhật đơn hàng thành công!");
+                if (detail?.id === editingOrderId) {
+                    const updated = await orderAPI.getById(editingOrderId);
+                    setDetail(updated);
+                }
+            } else {
+                await orderAPI.create(orderData);
+                message.success("Tạo đơn hàng thành công!");
+            }
             setShowAddModal(false);
+            setEditingOrderId(null);
             resetAddOrderForm();
             fetchOrders();
         } catch (error: any) {
-            console.error("Lỗi khi tạo đơn hàng:", error);
-            const errorMsg = error?.response?.data?.error || error?.message || 'Lỗi khi tạo đơn hàng!';
+            console.error("Lỗi khi lưu đơn hàng:", error);
+            const errorMsg = error?.response?.data?.error || error?.message || (editingOrderId ? 'Lỗi khi cập nhật đơn hàng!' : 'Lỗi khi tạo đơn hàng!');
             message.error(errorMsg);
         } finally {
             setSubmitting(false);
@@ -763,6 +814,11 @@ const Orders = () => {
                             </h2>
 
                             <Space>
+                                {detail.status === 'pending' && (
+                                    <Button icon={<EditOutlined />} onClick={() => openEditModal(detail)}>
+                                        Sửa đơn
+                                    </Button>
+                                )}
                                 {(STATUS_TRANSITIONS[detail.status || 'pending'] || []).map(opt => (
                                     <Button
                                         key={opt.key}
@@ -1063,11 +1119,11 @@ const Orders = () => {
                 </Form>
             </Modal>
 
-            {/* Add Order Modal */}
+            {/* Add/Edit Order Modal - same form for both; editingOrderId switches it into edit mode */}
             <Modal
-                title="Thêm đơn hàng mới"
+                title={editingOrderId ? "Sửa đơn hàng" : "Thêm đơn hàng mới"}
                 open={showAddModal}
-                onCancel={() => setShowAddModal(false)}
+                onCancel={() => { setShowAddModal(false); setEditingOrderId(null); }}
                 footer={null}
                 width={800}
             >
@@ -1332,7 +1388,7 @@ const Orders = () => {
 
                     <Form.Item>
                         <Button type="primary" htmlType="submit" loading={submitting}>
-                            Tạo đơn hàng
+                            {editingOrderId ? "Cập nhật đơn hàng" : "Tạo đơn hàng"}
                         </Button>
                     </Form.Item>
                 </Form>

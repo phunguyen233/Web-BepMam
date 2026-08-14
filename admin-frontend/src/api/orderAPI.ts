@@ -62,7 +62,14 @@ export const orderAPI = {
     const res = await axiosClient.post(endpoint, payload);
     return res.data;
   },
-  update: async (id: number, payload: { customer_id?: number | null; shipping_address?: string; actual_shipping_fee?: number | null; delivery_time?: string | null }) => {
+  update: async (id: number, payload: {
+    customer_id: number | null;
+    shipping_address: string;
+    promotion_code?: string | null;
+    shipping_fee?: number;
+    delivery_time?: string | null;
+    order_items: { product_variant_id: number; quantity: number }[];
+  }) => {
     const res = await axiosClient.put(`${endpoint}/${id}`, payload);
     return res.data;
   },

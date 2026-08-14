@@ -269,28 +269,95 @@ exports.createOrder = async (req, res, next) => {
   }
 };
 
+// Only allowed while an order is still 'pending' - once "Xác nhận xử lý (trừ kho)" moves it
+// to 'shipping', stock/cost/promotion side effects have already been applied off the
+// original items, so editing past that point would desync inventory from the order.
+// Re-prices and re-totals from scratch (like createOrder), then replaces order_items wholesale.
 exports.updateOrder = async (req, res, next) => {
+  const client = await db.pool.connect();
   try {
     const { id } = req.params;
-    const { customer_id, shipping_address, actual_shipping_fee, order_code, delivery_time } = req.body;
+    const { customer_id, shipping_address, delivery_time, shipping_fee, promotion_code, order_items, items } = req.body;
     const shop_id = req.user.shop_id;
 
-    // Status is intentionally not editable here - it must go through updateOrderStatus so
-    // the inventory allocation/reversal side effects always run alongside the status change.
-    const query = `UPDATE orders SET customer_id = $1, shipping_address = $2, actual_shipping_fee = $3,
-                    order_code = $4, delivery_time = $5
-                   WHERE id = $6 AND shop_id = $7 RETURNING *`;
-    const result = await db.query(query, [
-      customer_id, shipping_address,
-      actual_shipping_fee === undefined || actual_shipping_fee === null ? null : Math.round(Number(actual_shipping_fee)),
-      order_code, delivery_time || null, id, shop_id,
-    ]);
-    if (result.rows.length === 0) {
+    await client.query('BEGIN');
+
+    const orderResult = await client.query(
+      'SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      [id, shop_id]
+    );
+    if (orderResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
-    res.json(result.rows[0]);
+    const order = orderResult.rows[0];
+
+    if (order.status !== 'pending') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Đơn hàng đã được xác nhận xử lý, không thể sửa nữa' });
+    }
+
+    if (!shipping_address) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Địa chỉ giao hàng là bắt buộc' });
+    }
+
+    const orderItemsToPrice = order_items || items || [];
+    const { items: pricedItems, subtotal } = await priceOrderItems(client, { shop_id, order_items: orderItemsToPrice });
+
+    let discount_amount = 0;
+    let promotion_id = null;
+    let appliedPromotionCode = null;
+
+    if (promotion_code) {
+      if (order.promotion_id && order.promotion_code !== promotion_code) {
+        await client.query('UPDATE promotions SET used_count = GREATEST(used_count - 1, 0) WHERE id = $1', [order.promotion_id]);
+      }
+      const applied = await validateAndApplyPromotion(client, { code: promotion_code, shop_id, subtotal });
+      discount_amount = applied.discount_amount;
+      promotion_id = applied.promotion_id;
+      appliedPromotionCode = applied.promotion_code;
+      if (promotion_id !== order.promotion_id) {
+        await client.query('UPDATE promotions SET used_count = used_count + 1 WHERE id = $1', [promotion_id]);
+      }
+    } else if (order.promotion_id) {
+      await client.query('UPDATE promotions SET used_count = GREATEST(used_count - 1, 0) WHERE id = $1', [order.promotion_id]);
+    }
+
+    const validShippingFee = Math.round(Number(shipping_fee) || 0);
+    const total_price = subtotal - discount_amount + validShippingFee;
+    const validCustomerId = customer_id && !isNaN(customer_id) ? customer_id : null;
+    const validDeliveryTime = delivery_time || null;
+
+    const updateResult = await client.query(
+      `UPDATE orders SET customer_id = $1, shipping_address = $2, subtotal = $3, discount_amount = $4,
+        shipping_fee = $5, total_price = $6, delivery_time = $7, promotion_id = $8, promotion_code = $9
+       WHERE id = $10 AND shop_id = $11 RETURNING *`,
+      [validCustomerId, shipping_address, subtotal, discount_amount, validShippingFee, total_price,
+       validDeliveryTime, promotion_id, appliedPromotionCode, id, shop_id]
+    );
+
+    await client.query('DELETE FROM order_items WHERE order_id = $1', [id]);
+    const insertedItems = [];
+    for (const item of pricedItems) {
+      const itemResult = await client.query(
+        `INSERT INTO order_items (order_id, product_id, product_variant_id, quantity, price, cost_price, subtotal)
+         VALUES ($1,$2,$3,$4,$5,0,$6) RETURNING *`,
+        [id, item.product_id, item.product_variant_id, item.quantity, item.price, item.subtotal]
+      );
+      insertedItems.push(itemResult.rows[0]);
+    }
+
+    await client.query('COMMIT');
+    res.json({ ...updateResult.rows[0], order_items: insertedItems });
   } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
     next(error);
+  } finally {
+    client.release();
   }
 };
 
