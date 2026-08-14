@@ -41,7 +41,10 @@ exports.getAllProducts = async (req, res, next) => {
     if (products.length > 0) {
       const productIds = products.map((p) => p.id);
       const variantsResult = await db.query(
-        'SELECT * FROM product_variants WHERE product_id = ANY($1::int[]) ORDER BY volume_ml NULLS LAST, id',
+        `SELECT pv.*, u.symbol AS unit_symbol
+         FROM product_variants pv
+         LEFT JOIN units u ON u.id = pv.unit_id
+         WHERE pv.product_id = ANY($1::int[]) ORDER BY pv.quantity NULLS LAST, pv.id`,
         [productIds]
       );
       const variantsByProduct = {};
@@ -81,7 +84,10 @@ exports.getProductById = async (req, res, next) => {
     // Fetch variants, each with its own recipe ingredients
     try {
       const variantsResult = await db.query(
-        'SELECT * FROM product_variants WHERE product_id = $1 ORDER BY volume_ml NULLS LAST, id',
+        `SELECT pv.*, u.symbol AS unit_symbol
+         FROM product_variants pv
+         LEFT JOIN units u ON u.id = pv.unit_id
+         WHERE pv.product_id = $1 ORDER BY pv.quantity NULLS LAST, pv.id`,
         [id]
       );
       const variants = variantsResult.rows;

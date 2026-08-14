@@ -33,6 +33,13 @@ export const productVariantAPI = {
     const res = await axiosClient.patch(`/product-variants/${id}/toggle`);
     return res.data;
   },
+
+  // { [product_variant_id]: boolean } - whether current ingredient stock covers making 1 unit
+  // right now. Only variants with a recipe are included.
+  getStockSufficiency: async (): Promise<Record<number, boolean>> => {
+    const res = await axiosClient.get("/product-variants/stock-sufficiency");
+    return res.data;
+  },
 };
 
 export default productVariantAPI;

@@ -1,4 +1,17 @@
 const db = require('../config/db');
+const { computeStockSufficiencyForAllVariants } = require('../utils/inventoryAllocation');
+
+// Lightweight "đủ nguyên liệu / hết nguyên liệu" signal per variant for the order-creation
+// product picker - { [product_variant_id]: boolean }, only variants with a recipe included.
+exports.getStockSufficiency = async (req, res, next) => {
+  try {
+    const shop_id = req.user.shop_id;
+    const sufficiency = await computeStockSufficiencyForAllVariants(db, shop_id);
+    res.json(sufficiency);
+  } catch (error) {
+    next(error);
+  }
+};
 
 exports.getAllVariants = async (req, res, next) => {
   try {
@@ -14,11 +27,12 @@ exports.getAllVariants = async (req, res, next) => {
     }
 
     const query = `
-      SELECT pv.*, p.name AS product_name
+      SELECT pv.*, p.name AS product_name, u.symbol AS unit_symbol
       FROM product_variants pv
       JOIN products p ON pv.product_id = p.id
+      LEFT JOIN units u ON u.id = pv.unit_id
       WHERE ${filters.join(' AND ')}
-      ORDER BY pv.product_id, pv.volume_ml NULLS LAST, pv.id
+      ORDER BY pv.product_id, pv.quantity NULLS LAST, pv.id
     `;
     const result = await db.query(query, values);
     res.json(result.rows);
@@ -33,9 +47,10 @@ exports.getVariantById = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     const query = `
-      SELECT pv.*, p.name AS product_name
+      SELECT pv.*, p.name AS product_name, u.symbol AS unit_symbol
       FROM product_variants pv
       JOIN products p ON pv.product_id = p.id
+      LEFT JOIN units u ON u.id = pv.unit_id
       WHERE pv.id = $1 AND p.shop_id = $2
     `;
     const result = await db.query(query, [id, shop_id]);
@@ -50,7 +65,7 @@ exports.getVariantById = async (req, res, next) => {
 
 exports.createVariant = async (req, res, next) => {
   try {
-    const { product_id, name, volume_ml, price, cost_price, is_active } = req.body;
+    const { product_id, name, quantity, unit_id, price, cost_price, is_active } = req.body;
     const shop_id = req.user.shop_id;
 
     if (!product_id || !name || price === undefined || price === null) {
@@ -63,14 +78,14 @@ exports.createVariant = async (req, res, next) => {
     }
 
     const result = await db.query(
-      `INSERT INTO product_variants (product_id, name, volume_ml, price, cost_price, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [product_id, name, volume_ml || null, price, cost_price || 0, is_active !== false]
+      `INSERT INTO product_variants (product_id, name, quantity, unit_id, price, cost_price, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [product_id, name, quantity || null, unit_id || null, price, cost_price || 0, is_active !== false]
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
     if (error.code === '23505') {
-      return res.status(409).json({ error: 'Sản phẩm đã có biến thể với dung tích này' });
+      return res.status(409).json({ error: 'Sản phẩm đã có biến thể với quy cách này' });
     }
     next(error);
   }
@@ -79,7 +94,7 @@ exports.createVariant = async (req, res, next) => {
 exports.updateVariant = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { name, volume_ml, price, cost_price, is_active } = req.body;
+    const { name, quantity, unit_id, price, cost_price, is_active } = req.body;
     const shop_id = req.user.shop_id;
 
     const ownershipCheck = await db.query(
@@ -93,14 +108,14 @@ exports.updateVariant = async (req, res, next) => {
     }
 
     const result = await db.query(
-      `UPDATE product_variants SET name = $1, volume_ml = $2, price = $3, cost_price = $4, is_active = $5
-       WHERE id = $6 RETURNING *`,
-      [name, volume_ml || null, price, cost_price || 0, is_active !== false, id]
+      `UPDATE product_variants SET name = $1, quantity = $2, unit_id = $3, price = $4, cost_price = $5, is_active = $6
+       WHERE id = $7 RETURNING *`,
+      [name, quantity || null, unit_id || null, price, cost_price || 0, is_active !== false, id]
     );
     res.json(result.rows[0]);
   } catch (error) {
     if (error.code === '23505') {
-      return res.status(409).json({ error: 'Sản phẩm đã có biến thể với dung tích này' });
+      return res.status(409).json({ error: 'Sản phẩm đã có biến thể với quy cách này' });
     }
     next(error);
   }

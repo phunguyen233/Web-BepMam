@@ -4,6 +4,7 @@ import { UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined, MinusOutlin
 import { productAPI } from "../api/productAPI";
 import { productVariantAPI } from "../api/productVariantAPI";
 import { categoryAPI, Category } from "../api/categoryAPI";
+import { unitAPI, Unit } from "../api/unitAPI";
 import { Product, ProductVariant } from "../types/Product";
 
 const { Option } = Select;
@@ -32,6 +33,7 @@ export default function Products() {
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(false);
+  const [units, setUnits] = useState<Unit[]>([]);
   const [form] = Form.useForm();
 
   // Variant states
@@ -70,9 +72,20 @@ export default function Products() {
     }
   };
 
+  const fetchUnits = async () => {
+    try {
+      const data = await unitAPI.getAll();
+      setUnits(data || []);
+    } catch (error: any) {
+      console.error("Lỗi khi lấy đơn vị:", error);
+      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách đơn vị, vui lòng thử tải lại trang.");
+    }
+  };
+
   useEffect(() => {
     fetchProducts();
     fetchCategories();
+    fetchUnits();
   }, []);
 
   // ===== Product Functions =====
@@ -189,7 +202,7 @@ export default function Products() {
     setEditingVariant(null);
     setVariantProductId(product.id || null);
     variantForm.resetFields();
-    variantForm.setFieldsValue({ name: "", volume_ml: undefined, price: product.price, cost_price: product.cost_price, is_active: true });
+    variantForm.setFieldsValue({ name: "", quantity: undefined, unit_id: undefined, price: product.price, cost_price: product.cost_price, is_active: true });
     setShowVariantForm(true);
   };
 
@@ -249,7 +262,8 @@ export default function Products() {
       const payload = {
         product_id: variantProductId!,
         name: values.name,
-        volume_ml: values.volume_ml || null,
+        quantity: values.quantity || null,
+        unit_id: values.unit_id || null,
         price: Number(values.price),
         cost_price: Number(values.cost_price || 0),
         is_active: values.is_active !== false,
@@ -581,10 +595,9 @@ export default function Products() {
                   columns={[
                     { title: 'Tên biến thể', dataIndex: 'name', key: 'name' },
                     {
-                      title: 'Dung tích',
-                      dataIndex: 'volume_ml',
-                      key: 'volume_ml',
-                      render: (v: number | null) => v ? `${v}ml` : '—',
+                      title: 'Quy cách',
+                      key: 'quantity',
+                      render: (_: any, variant: ProductVariant) => variant.quantity ? `${variant.quantity}${variant.unit_symbol || ''}` : '—',
                     },
                     {
                       title: 'Giá bán',
@@ -885,9 +898,18 @@ export default function Products() {
             <Input placeholder="Ví dụ: 300ml" style={{ height: 36, borderRadius: 6, borderColor: '#e5e7eb' }} />
           </Form.Item>
 
-          <Form.Item label="Dung tích (ml)" name="volume_ml">
-            <InputNumber min={0} style={{ width: '100%', height: 36 }} placeholder="Không bắt buộc" />
-          </Form.Item>
+          <div style={{ display: 'flex', gap: 16 }}>
+            <Form.Item style={{ flex: 1 }} label="Quy cách" name="quantity">
+              <InputNumber min={0} style={{ width: '100%', height: 36 }} placeholder="Ví dụ: 300" />
+            </Form.Item>
+            <Form.Item style={{ flex: 1 }} label="Đơn vị tính" name="unit_id">
+              <Select placeholder="Chọn đơn vị (ml, g, ...)" style={{ height: 36 }} allowClear>
+                {units.map((u) => (
+                  <Option key={u.id} value={u.id}>{u.name} ({u.symbol})</Option>
+                ))}
+              </Select>
+            </Form.Item>
+          </div>
 
           <div style={{ display: 'flex', gap: 16 }}>
             <Form.Item

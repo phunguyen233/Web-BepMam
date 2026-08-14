@@ -14,10 +14,11 @@ exports.getAllBatches = async (req, res, next) => {
     }
 
     const result = await db.query(
-      `SELECT pb.*, p.name AS product_name, pv.name AS variant_name, pv.volume_ml
+      `SELECT pb.*, p.name AS product_name, pv.name AS variant_name, pv.quantity AS variant_quantity, pv.unit_id, u.symbol AS unit_symbol
        FROM packaging_batches pb
        JOIN product_variants pv ON pb.product_variant_id = pv.id
        JOIN products p ON pv.product_id = p.id
+       LEFT JOIN units u ON u.id = pv.unit_id
        WHERE ${filters.join(' AND ')}
        ORDER BY pb.created_at DESC`,
       values

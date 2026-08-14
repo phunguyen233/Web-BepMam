@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { Menu, type MenuProps } from "antd";
-import { HomeOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined } from "@ant-design/icons";
+import { HomeOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, ExportOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined } from "@ant-design/icons";
 import { useAuth } from "../contexts/AuthContext";
 
 export default function Sidebar() {
@@ -57,6 +57,11 @@ export default function Sidebar() {
       key: "/inventory",
       icon: <InboxOutlined />,
       label: <Link to="/inventory">Nhập kho</Link>,
+    },
+    {
+      key: "/inventory-exports",
+      icon: <ExportOutlined />,
+      label: <Link to="/inventory-exports">Xuất kho</Link>,
     },
     {
       key: "/promotions",

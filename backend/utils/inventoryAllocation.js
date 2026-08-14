@@ -59,6 +59,72 @@ const getConversionFactor = async (client, fromUnitId, toUnitId) => {
   return factor;
 };
 
+// Same chain-walk logic as getConversionFactor, but synchronous against an in-memory units
+// map (id -> {base_unit_id, conversion_factor, type}) instead of hitting the DB - lets bulk
+// checks (e.g. computeStockSufficiencyForAllVariants) run in O(1) queries instead of O(n).
+const getConversionFactorSync = (unitsById, fromUnitId, toUnitId) => {
+  if (fromUnitId === toUnitId) return 1;
+  const from = unitsById[fromUnitId];
+  const to = unitsById[toUnitId];
+  if (!from || !to || from.type !== to.type) return null;
+
+  let fromBaseId = fromUnitId;
+  const fromChain = [fromBaseId];
+  while (unitsById[fromBaseId] && unitsById[fromBaseId].base_unit_id) {
+    fromBaseId = unitsById[fromBaseId].base_unit_id;
+    fromChain.push(fromBaseId);
+  }
+  let toBaseId = toUnitId;
+  const toChain = [toBaseId];
+  while (unitsById[toBaseId] && unitsById[toBaseId].base_unit_id) {
+    toBaseId = unitsById[toBaseId].base_unit_id;
+    toChain.push(toBaseId);
+  }
+  if (fromBaseId !== toBaseId) return null;
+
+  let factor = 1;
+  for (let i = 0; i < fromChain.length - 1; i++) factor *= unitsById[fromChain[i]].conversion_factor;
+  for (let i = 0; i < toChain.length - 1; i++) factor /= unitsById[toChain[i]].conversion_factor;
+  return factor;
+};
+
+// For every product variant in the shop that has a recipe, checks whether current ingredient
+// stock covers making ONE unit of it right now - a lightweight "còn hàng / hết nguyên liệu"
+// signal for the order-creation product picker (not a hard reservation; the real check with
+// the actual order quantity still happens at "Xác nhận xử lý"). Variants with no recipe are
+// omitted from the result (nothing to warn about).
+const computeStockSufficiencyForAllVariants = async (client, shop_id) => {
+  const [rowsResult, unitsResult] = await Promise.all([
+    client.query(
+      `SELECT r.product_variant_id, ri.quantity AS recipe_quantity, ri.unit_id AS recipe_unit_id,
+              i.stock_quantity, i.unit_id AS ingredient_unit_id
+       FROM recipes r
+       JOIN recipe_ingredients ri ON ri.recipe_id = r.id
+       JOIN ingredients i ON i.id = ri.ingredient_id
+       JOIN product_variants pv ON pv.id = r.product_variant_id
+       JOIN products p ON p.id = pv.product_id
+       WHERE p.shop_id = $1`,
+      [shop_id]
+    ),
+    client.query('SELECT id, base_unit_id, conversion_factor, type FROM units'),
+  ]);
+
+  const unitsById = {};
+  for (const u of unitsResult.rows) unitsById[u.id] = u;
+
+  const sufficiency = {};
+  for (const row of rowsResult.rows) {
+    if (!(row.product_variant_id in sufficiency)) sufficiency[row.product_variant_id] = true;
+    const factor = getConversionFactorSync(unitsById, row.recipe_unit_id, row.ingredient_unit_id);
+    // An unconvertible unit pairing would fail at allocation time too - flag it the same way.
+    const needed = factor === null ? Infinity : Number(row.recipe_quantity) * factor;
+    if (Number(row.stock_quantity) < needed) {
+      sufficiency[row.product_variant_id] = false;
+    }
+  }
+  return sufficiency;
+};
+
 // Computes what a `quantity`-bag packaging batch would need from recipe_ingredients,
 // without writing anything. Used for both the /preview endpoint and the real allocation.
 const computeBatchIngredientPlan = async (client, { product_variant_id, shop_id, quantity }) => {
@@ -140,9 +206,134 @@ const computeBatchIngredientPlan = async (client, { product_variant_id, shop_id,
   return { hasRecipe: true, recipeId, items, unitCost, sufficient };
 };
 
+// Consumes a product variant's recipe ingredients for `quantity` units: for each ingredient,
+// pre-packaged ingredient batches (đóng gói theo nguyên liệu) FIFO/whole-packs-only first,
+// then raw ingredient stock for the remainder. Mutates DB state (must run inside the caller's
+// transaction) and writes the same packaging/inventory logs allocateInventoryForOrderItem
+// always has, tagged by order_id/order_code so the existing order-cancellation reversal keeps
+// working unchanged regardless of which caller triggered the deduction.
+// Returns { cost, insufficient, consumptions } - consumptions is one row per
+// ingredient x source_type actually drawn from, for callers that need an audit trail
+// (e.g. inventory_export_items) beyond just the aggregate cost.
+// Throws an Error with { status: 400, insufficient } attached when stock can't cover it.
+const consumeRecipeIngredients = async (client, { product_variant_id, quantity, shop_id, order_id, order_code, export_id }) => {
+  const plan = await computeBatchIngredientPlan(client, { product_variant_id, shop_id, quantity });
+
+  if (!plan.hasRecipe) {
+    return { cost: 0, insufficient: [], consumptions: [] };
+  }
+
+  let ingredientCost = 0;
+  const insufficient = [];
+  const consumptions = [];
+
+  for (const item of plan.items) {
+    if (item.needed_total <= 0) continue;
+    let remaining = item.needed_total;
+    let packagedQty = 0;
+    let packagedCost = 0;
+
+    // Tier: pre-packaged ingredient batches (đóng gói theo nguyên liệu), FIFO, whole packs only
+    const ipBatches = await client.query(
+      `SELECT * FROM ingredient_packaging_batches
+       WHERE ingredient_id = $1 AND shop_id = $2
+         AND status = 'active' AND remaining_quantity > 0
+       ORDER BY packaged_at ASC
+       FOR UPDATE`,
+      [item.ingredient_id, shop_id]
+    );
+
+    for (const ipBatch of ipBatches.rows) {
+      if (remaining <= 0) break;
+      const perPack = Number(ipBatch.quantity_per_pack);
+      if (perPack <= 0) continue;
+      const packsToUse = Math.min(ipBatch.remaining_quantity, Math.floor(remaining / perPack));
+      if (packsToUse <= 0) continue;
+
+      await client.query(
+        'UPDATE ingredient_packaging_batches SET remaining_quantity = remaining_quantity - $1 WHERE id = $2',
+        [packsToUse, ipBatch.id]
+      );
+      await client.query(
+        `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id, export_id)
+         VALUES ($1, $2, 'export', $3, $4, $5, $6)`,
+        [ipBatch.id, order_id, packsToUse, `Xuất gói nguyên liệu cho đơn ${order_code}`, shop_id, export_id || null]
+      );
+
+      const batchCost = packsToUse * Number(ipBatch.unit_cost);
+      ingredientCost += batchCost;
+      packagedCost += batchCost;
+      packagedQty += packsToUse * perPack;
+      remaining -= packsToUse * perPack;
+    }
+
+    if (packagedQty > 0) {
+      consumptions.push({
+        ingredient_id: item.ingredient_id,
+        ingredient_name: item.ingredient_name,
+        ingredient_unit_id: item.ingredient_unit_id,
+        source_type: 'ingredient_packaging',
+        quantity: packagedQty,
+        unit_cost: packagedCost / packagedQty,
+        total_cost: packagedCost,
+      });
+    }
+
+    // Tier: raw ingredient stock (kho nguyên liệu chế biến gốc) for whatever's left
+    if (remaining > 0) {
+      const freshStock = await client.query(
+        'SELECT stock_quantity, avg_price FROM ingredients WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+        [item.ingredient_id, shop_id]
+      );
+      const stockRow = freshStock.rows[0];
+
+      if (Number(stockRow.stock_quantity) < remaining) {
+        insufficient.push({
+          ingredient_id: item.ingredient_id,
+          ingredient_name: item.ingredient_name,
+          needed_quantity: remaining,
+          stock_quantity: Number(stockRow.stock_quantity),
+        });
+        continue;
+      }
+
+      await client.query(
+        'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
+        [remaining, item.ingredient_id, shop_id]
+      );
+      await client.query(
+        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, export_id)
+         VALUES ($1, 'export', $2, $3, $4, $5)`,
+        [item.ingredient_id, remaining, `Trừ kho do đơn hàng ${order_code}`, shop_id, export_id || null]
+      );
+      const rawCost = remaining * Number(stockRow.avg_price || 0);
+      ingredientCost += rawCost;
+      consumptions.push({
+        ingredient_id: item.ingredient_id,
+        ingredient_name: item.ingredient_name,
+        ingredient_unit_id: item.ingredient_unit_id,
+        source_type: 'ingredient',
+        quantity: remaining,
+        unit_cost: Number(stockRow.avg_price || 0),
+        total_cost: rawCost,
+      });
+    }
+  }
+
+  if (insufficient.length > 0) {
+    const err = new Error('Kho không đủ nguyên liệu để lên đơn hàng');
+    err.status = 400;
+    err.insufficient = insufficient;
+    throw err;
+  }
+
+  return { cost: ingredientCost, insufficient: [], consumptions };
+};
+
 // Allocates inventory for a single order item: consumes packaging batches FIFO first,
-// then falls back to raw ingredients (via recipe) for any shortfall. Mutates DB state
-// (must run inside the caller's transaction) and returns the frozen cost_price for the item.
+// then falls back to raw ingredients (via recipe, see consumeRecipeIngredients) for any
+// shortfall. Mutates DB state (must run inside the caller's transaction) and returns the
+// frozen cost_price for the item.
 // Throws an Error with { status: 400, insufficient } attached when stock can't cover it.
 const allocateInventoryForOrderItem = async (client, { product_variant_id, quantity, shop_id, order_id, order_code }) => {
   let stillNeeded = quantity;
@@ -180,90 +371,9 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
     return { cost_price: Math.round(bagCost) };
   }
 
-  // Cover the shortfall via the variant's recipe: for each ingredient, try pre-packaged
-  // ingredient batches (FIFO, whole packs only) first, then fall back to raw ingredient stock.
-  const plan = await computeBatchIngredientPlan(client, { product_variant_id, shop_id, quantity: stillNeeded });
-
-  if (!plan.hasRecipe) {
-    // No recipe known for this variant - nothing further to deduct (matches prior behavior)
-    return { cost_price: Math.round(bagCost) };
-  }
-
-  let ingredientCost = 0;
-  const insufficient = [];
-
-  for (const item of plan.items) {
-    if (item.needed_total <= 0) continue;
-    let remaining = item.needed_total;
-
-    // Tier: pre-packaged ingredient batches (đóng gói theo nguyên liệu), FIFO, whole packs only
-    const ipBatches = await client.query(
-      `SELECT * FROM ingredient_packaging_batches
-       WHERE ingredient_id = $1 AND shop_id = $2
-         AND status = 'active' AND remaining_quantity > 0
-       ORDER BY packaged_at ASC
-       FOR UPDATE`,
-      [item.ingredient_id, shop_id]
-    );
-
-    for (const ipBatch of ipBatches.rows) {
-      if (remaining <= 0) break;
-      const perPack = Number(ipBatch.quantity_per_pack);
-      if (perPack <= 0) continue;
-      const packsToUse = Math.min(ipBatch.remaining_quantity, Math.floor(remaining / perPack));
-      if (packsToUse <= 0) continue;
-
-      await client.query(
-        'UPDATE ingredient_packaging_batches SET remaining_quantity = remaining_quantity - $1 WHERE id = $2',
-        [packsToUse, ipBatch.id]
-      );
-      await client.query(
-        `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id)
-         VALUES ($1, $2, 'export', $3, $4, $5)`,
-        [ipBatch.id, order_id, packsToUse, `Xuất gói nguyên liệu cho đơn ${order_code}`, shop_id]
-      );
-
-      ingredientCost += packsToUse * Number(ipBatch.unit_cost);
-      remaining -= packsToUse * perPack;
-    }
-
-    // Tier: raw ingredient stock (kho nguyên liệu chế biến gốc) for whatever's left
-    if (remaining > 0) {
-      const freshStock = await client.query(
-        'SELECT stock_quantity, avg_price FROM ingredients WHERE id = $1 AND shop_id = $2 FOR UPDATE',
-        [item.ingredient_id, shop_id]
-      );
-      const stockRow = freshStock.rows[0];
-
-      if (Number(stockRow.stock_quantity) < remaining) {
-        insufficient.push({
-          ingredient_id: item.ingredient_id,
-          ingredient_name: item.ingredient_name,
-          needed_quantity: remaining,
-          stock_quantity: Number(stockRow.stock_quantity),
-        });
-        continue;
-      }
-
-      await client.query(
-        'UPDATE ingredients SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
-        [remaining, item.ingredient_id, shop_id]
-      );
-      await client.query(
-        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-         VALUES ($1, 'export', $2, $3, $4)`,
-        [item.ingredient_id, remaining, `Trừ kho do đơn hàng ${order_code}`, shop_id]
-      );
-      ingredientCost += remaining * Number(stockRow.avg_price || 0);
-    }
-  }
-
-  if (insufficient.length > 0) {
-    const err = new Error('Kho không đủ nguyên liệu để lên đơn hàng');
-    err.status = 400;
-    err.insufficient = insufficient;
-    throw err;
-  }
+  const { cost: ingredientCost } = await consumeRecipeIngredients(client, {
+    product_variant_id, quantity: stillNeeded, shop_id, order_id, order_code,
+  });
 
   // order_items.cost_price is an INTEGER column (VND has no sub-unit), but avg_price/
   // conversion factors are FLOAT, so the raw sum is almost always fractional - round here,
@@ -271,8 +381,85 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
   return { cost_price: Math.round(bagCost + ingredientCost) };
 };
 
+// Deducts the packaging materials (vật tư - cups, boxes, bags, ...) a product variant's
+// bill-of-materials (product_packaging_materials) declares it needs, scaled by quantity.
+// Optional lines (is_required = false) are skipped rather than blocking the order when
+// stock is short; required lines that are short are collected into `insufficient` (same
+// shape as allocateInventoryForOrderItem's, so callers/UI can handle both uniformly).
+const consumeProductPackagingMaterials = async (client, { product_variant_id, quantity, shop_id, order_code }) => {
+  const bomResult = await client.query(
+    `SELECT ppm.packaging_material_id, ppm.quantity AS bom_quantity, ppm.unit_id AS bom_unit_id, ppm.is_required,
+            pm.name AS material_name, pm.stock_quantity, pm.avg_price, pm.unit_id AS material_unit_id
+     FROM product_packaging_materials ppm
+     JOIN packaging_materials pm ON pm.id = ppm.packaging_material_id AND pm.shop_id = $2
+     WHERE ppm.product_variant_id = $1`,
+    [product_variant_id, shop_id]
+  );
+
+  let cost = 0;
+  const insufficient = [];
+  const consumptions = [];
+
+  for (const row of bomResult.rows) {
+    const factor = await getConversionFactor(client, row.bom_unit_id, row.material_unit_id);
+    const needed = Number(row.bom_quantity) * factor * quantity;
+    if (needed <= 0) continue;
+
+    const matResult = await client.query(
+      'SELECT stock_quantity, avg_price FROM packaging_materials WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      [row.packaging_material_id, shop_id]
+    );
+    const mat = matResult.rows[0];
+    const currentStock = Number(mat.stock_quantity);
+
+    if (currentStock < needed) {
+      if (row.is_required) {
+        insufficient.push({
+          packaging_material_id: row.packaging_material_id,
+          ingredient_name: row.material_name,
+          needed_quantity: needed,
+          stock_quantity: currentStock,
+        });
+      }
+      continue;
+    }
+
+    await client.query(
+      'UPDATE packaging_materials SET stock_quantity = stock_quantity - $1 WHERE id = $2 AND shop_id = $3',
+      [needed, row.packaging_material_id, shop_id]
+    );
+    await client.query(
+      `INSERT INTO packaging_material_logs (packaging_material_id, change_type, quantity, note, shop_id)
+       VALUES ($1, 'export', $2, $3, $4)`,
+      [row.packaging_material_id, needed, `Trừ vật tư cho đơn ${order_code}`, shop_id]
+    );
+    const lineCost = needed * Number(mat.avg_price || 0);
+    cost += lineCost;
+    consumptions.push({
+      packaging_material_id: row.packaging_material_id,
+      material_name: row.material_name,
+      material_unit_id: row.material_unit_id,
+      quantity: needed,
+      unit_cost: Number(mat.avg_price || 0),
+      total_cost: lineCost,
+    });
+  }
+
+  if (insufficient.length > 0) {
+    const err = new Error('Kho vật tư không đủ để xử lý đơn hàng');
+    err.status = 400;
+    err.insufficient = insufficient;
+    throw err;
+  }
+
+  return { cost: Math.round(cost), consumptions };
+};
+
 module.exports = {
   getConversionFactor,
   computeBatchIngredientPlan,
+  computeStockSufficiencyForAllVariants,
+  consumeRecipeIngredients,
   allocateInventoryForOrderItem,
+  consumeProductPackagingMaterials,
 };

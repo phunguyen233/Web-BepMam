@@ -3,7 +3,9 @@ export interface ProductVariant {
   product_id: number;
   product_name?: string;
   name: string;
-  volume_ml?: number | null;
+  quantity?: number | null;
+  unit_id?: number | null;
+  unit_symbol?: string;
   price: number;
   cost_price?: number;
   is_active?: boolean;

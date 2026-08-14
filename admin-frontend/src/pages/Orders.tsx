@@ -4,6 +4,7 @@ import { EyeOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined,
 import dayjs from 'dayjs';
 import { orderAPI, Order, OrderStatus } from "../api/orderAPI";
 import { productAPI } from "../api/productAPI";
+import { productVariantAPI } from "../api/productVariantAPI";
 import { customerAPI } from "../api/customerAPI";
 import { packagingBatchAPI } from "../api/packagingBatchAPI";
 import { promotionAPI } from "../api/promotionAPI";
@@ -45,6 +46,7 @@ const Orders = () => {
     const [selectedProduct, setSelectedProduct] = useState<number | undefined>(undefined);
     const [selectedVariant, setSelectedVariant] = useState<number | undefined>(undefined);
     const [packagingBatches, setPackagingBatches] = useState<PackagingBatch[]>([]);
+    const [stockSufficiency, setStockSufficiency] = useState<Record<number, boolean>>({});
     const [shippingFee, setShippingFee] = useState<number>(0);
     const [promotionCodeInput, setPromotionCodeInput] = useState("");
     const [appliedPromotion, setAppliedPromotion] = useState<{ code: string; discount_amount: number } | null>(null);
@@ -116,6 +118,16 @@ const Orders = () => {
         } catch (err: any) {
             console.error('Lỗi khi lấy túi đóng gói', err);
             message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách túi đóng gói, vui lòng thử lại.");
+        }
+    };
+
+    const fetchStockSufficiency = async () => {
+        try {
+            const data = await productVariantAPI.getStockSufficiency();
+            setStockSufficiency(data || {});
+        } catch (err: any) {
+            console.error('Lỗi khi kiểm tra tồn kho nguyên liệu', err);
+            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi kiểm tra tồn kho nguyên liệu, vui lòng thử lại.");
         }
     };
 
@@ -454,7 +466,7 @@ const Orders = () => {
     };
 
     const openAddModal = async () => {
-        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches()]);
+        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches(), fetchStockSufficiency()]);
         resetAddOrderForm();
         setShowAddModal(true);
     };
@@ -1158,7 +1170,7 @@ const Orders = () => {
                                 style={{ flex: 1 }}
                                 value={selectedProduct}
                                 showSearch
-                                optionFilterProp="children"
+                                optionFilterProp="label"
                                 onChange={(value) => {
                                     setSelectedProduct(value);
                                     const product = products.find(p => p.id === value);
@@ -1166,26 +1178,37 @@ const Orders = () => {
                                     setSelectedVariant(variants.length === 1 ? variants[0].id : undefined);
                                 }}
                             >
-                                {products.map((product) => (
-                                    <Select.Option key={product.id} value={product.id}>
-                                        {product.name}
-                                    </Select.Option>
-                                ))}
+                                {products.map((product) => {
+                                    const variantIds = (product.variants || []).map((v: any) => v.id);
+                                    const knownVariantIds = variantIds.filter((id: number) => id in stockSufficiency);
+                                    const anyInsufficient = knownVariantIds.some((id: number) => !stockSufficiency[id]);
+                                    return (
+                                        <Select.Option key={product.id} value={product.id} label={product.name}>
+                                            {anyInsufficient && <span style={{ color: '#d97706' }}>⚠ </span>}
+                                            {product.name}
+                                        </Select.Option>
+                                    );
+                                })}
                             </Select>
                             <Select
                                 placeholder="Chọn biến thể"
                                 style={{ flex: 1 }}
                                 value={selectedVariant}
                                 showSearch
-                                optionFilterProp="children"
+                                optionFilterProp="label"
                                 onChange={(value) => setSelectedVariant(value)}
                                 disabled={!selectedProduct}
                             >
-                                {(products.find(p => p.id === selectedProduct)?.variants || []).map((variant: any) => (
-                                    <Select.Option key={variant.id} value={variant.id}>
-                                        {variant.name} - {Number(variant.price).toLocaleString("vi-VN")}₫
-                                    </Select.Option>
-                                ))}
+                                {(products.find(p => p.id === selectedProduct)?.variants || []).map((variant: any) => {
+                                    const sufficient = stockSufficiency[variant.id];
+                                    return (
+                                        <Select.Option key={variant.id} value={variant.id} label={variant.name}>
+                                            {sufficient === false && <span style={{ color: '#d97706' }}>⚠ </span>}
+                                            {sufficient === true && <span style={{ color: '#16a34a' }}>✓ </span>}
+                                            {variant.name} - {Number(variant.price).toLocaleString("vi-VN")}₫
+                                        </Select.Option>
+                                    );
+                                })}
                             </Select>
                             <Button
                                 type="primary"
@@ -1228,12 +1251,19 @@ const Orders = () => {
                             const availableBags = packagingBatches
                                 .filter(b => b.product_variant_id === selectedVariant && b.status === 'active')
                                 .reduce((sum, b) => sum + b.remaining_quantity, 0);
+                            const sufficient = stockSufficiency[selectedVariant];
                             return (
                                 <div style={{ marginTop: 8, fontSize: 13 }}>
                                     {availableBags > 0 ? (
-                                        <span style={{ color: '#16a34a' }}>📦 Còn {availableBags} túi đóng gói sẵn</span>
+                                        <div><span style={{ color: '#16a34a' }}>📦 Còn {availableBags} túi đóng gói sẵn</span></div>
                                     ) : (
-                                        <span style={{ color: '#d97706' }}>⚠ Không có túi đóng gói sẵn, sẽ lấy nguyên liệu từ kho</span>
+                                        <div><span style={{ color: '#d97706' }}>⚠ Không có túi đóng gói sẵn, sẽ lấy nguyên liệu từ kho</span></div>
+                                    )}
+                                    {sufficient === true && (
+                                        <div><span style={{ color: '#16a34a' }}>✓ Đủ nguyên liệu trong kho cho món này</span></div>
+                                    )}
+                                    {sufficient === false && (
+                                        <div><span style={{ color: '#dc2626' }}>⚠ Không đủ nguyên liệu trong kho cho món này</span></div>
                                     )}
                                 </div>
                             );

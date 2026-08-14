@@ -16,7 +16,9 @@ export interface Recipe {
   product_variant_id: number;
   product_name?: string;
   variant_name?: string;
-  volume_ml?: number | null;
+  quantity?: number | null;
+  unit_id?: number | null;
+  unit_symbol?: string;
   created_at?: string;
 }
 

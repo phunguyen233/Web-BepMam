@@ -11,7 +11,9 @@ interface ProductVariant {
   id: number;
   product_id: number;
   name: string;
-  volume_ml?: number | null;
+  quantity?: number | null;
+  unit_id?: number | null;
+  unit_symbol?: string;
   price: number;
   cost_price?: number;
   is_active?: boolean;
@@ -180,7 +182,7 @@ const ProductDetails = () => {
                               : 'bg-white border-secondary text-text/70 hover:border-green-500'
                           }`}
                         >
-                          {v.name}{v.volume_ml ? ` (${v.volume_ml}ml)` : ''}
+                          {v.name}{v.quantity ? ` (${v.quantity}${v.unit_symbol || ''})` : ''}
                         </button>
                       ))}
                     </div>

@@ -4,10 +4,11 @@ exports.getAllRecipes = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
     const result = await db.query(
-      `SELECT r.*, p.name AS product_name, pv.name AS variant_name, pv.volume_ml
+      `SELECT r.*, p.name AS product_name, pv.name AS variant_name, pv.quantity, pv.unit_id, u.symbol AS unit_symbol
        FROM recipes r
        JOIN product_variants pv ON r.product_variant_id = pv.id
        JOIN products p ON pv.product_id = p.id
+       LEFT JOIN units u ON u.id = pv.unit_id
        WHERE p.shop_id = $1
        ORDER BY r.id`,
       [shop_id]
@@ -23,10 +24,11 @@ exports.getRecipeById = async (req, res, next) => {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
     const result = await db.query(
-      `SELECT r.*, p.name AS product_name, pv.name AS variant_name, pv.volume_ml
+      `SELECT r.*, p.name AS product_name, pv.name AS variant_name, pv.quantity, pv.unit_id, u.symbol AS unit_symbol
        FROM recipes r
        JOIN product_variants pv ON r.product_variant_id = pv.id
        JOIN products p ON pv.product_id = p.id
+       LEFT JOIN units u ON u.id = pv.unit_id
        WHERE r.id = $1 AND p.shop_id = $2`,
       [id, shop_id]
     );

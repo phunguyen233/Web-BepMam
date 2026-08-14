@@ -46,7 +46,7 @@ export default function CartProduct({ product, onClose, onAddToCart }: Props) {
                           : 'bg-white border-gray-300 text-gray-700 hover:border-green-500'
                       }`}
                     >
-                      {v.name}{v.volume_ml ? ` (${v.volume_ml}ml)` : ''}
+                      {v.name}{v.quantity ? ` (${v.quantity}${v.unit_symbol || ''})` : ''}
                     </button>
                   ))}
                 </div>

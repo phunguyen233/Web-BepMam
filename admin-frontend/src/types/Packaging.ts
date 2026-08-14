@@ -4,7 +4,8 @@ export interface PackagingBatch {
   product_variant_id: number;
   product_name?: string;
   variant_name?: string;
-  volume_ml?: number | null;
+  variant_quantity?: number | null;
+  unit_symbol?: string;
   quantity: number;
   remaining_quantity: number;
   unit_cost: number;

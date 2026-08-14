@@ -11,6 +11,7 @@ import Customers from "./pages/Customers";
 import Orders from "./pages/Orders";
 import Promotions from "./pages/Promotions";
 import Inventory from "./pages/Inventory";
+import InventoryExports from "./pages/InventoryExports";
 import Ingredients from "./pages/Ingredients";
 import Recipes from "./pages/Recipes";
 import ApiKey from "./pages/ApiKey";
@@ -69,6 +70,7 @@ function InnerApp() {
                 <Route path="/orders" element={<RequireAuth><Orders /></RequireAuth>} />
                 <Route path="/promotions" element={<RequireAuth><Promotions /></RequireAuth>} />
                 <Route path="/inventory" element={<RequireAuth><Inventory /></RequireAuth>} />
+                <Route path="/inventory-exports" element={<RequireAuth><InventoryExports /></RequireAuth>} />
                 <Route path="/staffs" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Staffs /></RequireAuth>} />
                 <Route path="/reports" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Reports /></RequireAuth>} />
                 <Route path="/api-key" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ApiKey /></RequireAuth>} />

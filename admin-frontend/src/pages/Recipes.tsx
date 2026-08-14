@@ -464,7 +464,7 @@ const Recipes: React.FC = () => {
                 // Search must match the product name too (only visible as the OptGroup
                 // label, not inside each Option's own text), not just the variant label.
                 const variant = variants.find(v => v.id === option?.value);
-                const searchable = `${variant?.product_name || ''} ${variant?.name || ''} ${variant?.volume_ml || ''}`.toLowerCase();
+                const searchable = `${variant?.product_name || ''} ${variant?.name || ''} ${variant?.quantity || ''}`.toLowerCase();
                 return searchable.includes(input.toLowerCase());
               }}
             >
@@ -472,7 +472,7 @@ const Recipes: React.FC = () => {
                 <OptGroup key={productName} label={productName}>
                   {productVariants.map(v => (
                     <Option key={v.id} value={v.id}>
-                      {v.name}{v.volume_ml ? ` (${v.volume_ml}ml)` : ''}
+                      {v.name}{v.quantity ? ` (${v.quantity}${v.unit_symbol || ''})` : ''}
                     </Option>
                   ))}
                 </OptGroup>

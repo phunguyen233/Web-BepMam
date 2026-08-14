@@ -407,10 +407,10 @@ const STATUS_TRANSITIONS = {
 // returns the updated order row:
 // - pending -> shipping: allocates inventory per order_item (packaging bags -> ingredient
 //   packs -> raw stock, via the shared 3-tier allocateInventoryForOrderItem), freezes
-//   cost_price per line and orders.total_cost (food/recipe cost). Also deducts any packaging
-//   materials (vật tư - cups, boxes, bags, ...) staff records as used for this order, which
-//   become orders.total_expense (a separate cost bucket from recipe ingredients). Throws
-//   (insufficient) if stock can't cover it.
+//   cost_price per line and orders.total_cost (food/recipe cost). Also deducts whatever
+//   packaging materials (vật tư - cups, boxes, bags, ...) staff manually records as used for
+//   this order (packaging_materials param), which become orders.total_expense (a separate
+//   cost bucket from recipe ingredients). Throws (insufficient) if stock can't cover it.
 // - shipping -> completed: records the actual shipping fee (only known once delivered),
 //   recognizes revenue (customers.total_spent) and computes profit as
 //   total_price - total_cost - total_expense - actual_shipping_fee.

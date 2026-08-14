@@ -29,6 +29,8 @@ const ingredientPackagingBatchesRoutes = require('./routes/ingredientPackagingBa
 const packagingMaterialImportsRoutes = require('./routes/packagingMaterialImports');
 const packagingMaterialLogsRoutes = require('./routes/packagingMaterialLogs');
 const promotionsRoutes = require('./routes/promotions');
+const inventoryExportsRoutes = require('./routes/inventoryExports');
+const productPackagingMaterialsRoutes = require('./routes/productPackagingMaterials');
 const reportsRoutes = require('./routes/reports');
 const paymentRoutes = require('./routes/payment');
 const adminRoutes = require('./routes/admin');
@@ -78,6 +80,8 @@ app.use('/api/ingredient-packaging-batches', verifyAdminToken, ingredientPackagi
 app.use('/api/packaging-material-imports', verifyAdminToken, packagingMaterialImportsRoutes);
 app.use('/api/packaging-material-logs', verifyAdminToken, packagingMaterialLogsRoutes);
 app.use('/api/promotions', verifyAdminToken, promotionsRoutes);
+app.use('/api/inventory-exports', verifyAdminToken, inventoryExportsRoutes);
+app.use('/api/product-packaging-materials', verifyAdminToken, productPackagingMaterialsRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Không tìm thấy tài nguyên' });
