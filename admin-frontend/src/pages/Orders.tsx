@@ -36,7 +36,7 @@ const Orders = () => {
     const [products, setProducts] = useState<any[]>([]);
 
     // add order form state
-    const [customerMode, setCustomerMode] = useState<'existing' | 'new'>('existing');
+    const [customerMode, setCustomerMode] = useState<'existing' | 'new' | 'walkin'>('existing');
     const [selectedCustomer, setSelectedCustomer] = useState<number | undefined>(undefined);
     const [newCustomerName, setNewCustomerName] = useState("");
     const [recipientPhone, setRecipientPhone] = useState("");
@@ -517,7 +517,8 @@ const Orders = () => {
             message.error("Vui lòng thêm ít nhất một sản phẩm");
             return;
         }
-        if (!recipientAddress.trim()) {
+        // "Khách vãng lai" doesn't require an address (mua tại quầy) - every other mode does.
+        if (customerMode !== 'walkin' && !recipientAddress.trim()) {
             message.error("Vui lòng nhập địa chỉ giao");
             return;
         }
@@ -537,11 +538,25 @@ const Orders = () => {
                     address: recipientAddress,
                 });
                 customerId = newCustomer.id;
+            } else if (customerMode === 'walkin' && recipientPhone.trim()) {
+                // Only save a customer record if a phone number was actually given - a truly
+                // anonymous walk-in (no name/phone) stays customer_id = null.
+                const existingCustomer = customers.find(c => c.phone === recipientPhone.trim());
+                if (existingCustomer) {
+                    customerId = existingCustomer.id!;
+                } else {
+                    const newCustomer = await customerAPI.create({
+                        name: newCustomerName.trim() || "Khách vãng lai",
+                        phone: recipientPhone.trim(),
+                        address: recipientAddress,
+                    });
+                    customerId = newCustomer.id;
+                }
             }
 
             const orderData = {
                 customer_id: customerId,
-                shipping_address: recipientAddress,
+                shipping_address: recipientAddress.trim() || "Khách vãng lai (mua tại quầy)",
                 promotion_code: appliedPromotion?.code || undefined,
                 shipping_fee: shippingFee || 0,
                 delivery_time: deliveryTime ? dayjs(deliveryTime).toISOString() : null,
@@ -1065,6 +1080,7 @@ const Orders = () => {
                         >
                             <Radio.Button value="existing">Khách cũ</Radio.Button>
                             <Radio.Button value="new">Khách mới</Radio.Button>
+                            <Radio.Button value="walkin">Khách vãng lai</Radio.Button>
                         </Radio.Group>
 
                         {customerMode === 'existing' ? (
@@ -1093,17 +1109,24 @@ const Orders = () => {
                                 ))}
                             </Select>
                         ) : (
-                            <div style={{ display: 'flex', gap: 8 }}>
-                                <Input
-                                    placeholder="Tên khách hàng"
-                                    value={newCustomerName}
-                                    onChange={(e) => setNewCustomerName(e.target.value)}
-                                />
-                                <Input
-                                    placeholder="Số điện thoại"
-                                    value={recipientPhone}
-                                    onChange={(e) => setRecipientPhone(e.target.value)}
-                                />
+                            <div>
+                                <div style={{ display: 'flex', gap: 8 }}>
+                                    <Input
+                                        placeholder={customerMode === 'walkin' ? "Tên khách hàng (không bắt buộc)" : "Tên khách hàng"}
+                                        value={newCustomerName}
+                                        onChange={(e) => setNewCustomerName(e.target.value)}
+                                    />
+                                    <Input
+                                        placeholder={customerMode === 'walkin' ? "Số điện thoại (không bắt buộc)" : "Số điện thoại"}
+                                        value={recipientPhone}
+                                        onChange={(e) => setRecipientPhone(e.target.value)}
+                                    />
+                                </div>
+                                {customerMode === 'walkin' && (
+                                    <div style={{ marginTop: 6, fontSize: 12, color: '#6b7280' }}>
+                                        Không bắt buộc nhập thông tin. Nếu nhập số điện thoại, khách sẽ được lưu vào trang Khách hàng.
+                                    </div>
+                                )}
                             </div>
                         )}
                     </Form.Item>
@@ -1130,13 +1153,13 @@ const Orders = () => {
                     </Form.Item>
 
                     <Form.Item
-                        label="Địa chỉ giao"
-                        required
+                        label={customerMode === 'walkin' ? "Địa chỉ giao (không bắt buộc)" : "Địa chỉ giao"}
+                        required={customerMode !== 'walkin'}
                     >
                         <Input.TextArea
                             value={recipientAddress}
                             onChange={(e) => setRecipientAddress(e.target.value)}
-                            placeholder="Địa chỉ giao hàng"
+                            placeholder={customerMode === 'walkin' ? "Không bắt buộc - để trống nếu khách mua tại quầy" : "Địa chỉ giao hàng"}
                             rows={2}
                         />
                     </Form.Item>

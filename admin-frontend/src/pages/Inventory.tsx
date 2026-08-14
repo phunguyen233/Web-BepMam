@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Table, Button, Modal, Form, Select, Space, message, InputNumber, Tabs, Tag, Input, Alert } from "antd";
-import { PlusOutlined, DeleteOutlined, ReloadOutlined, SwapOutlined, MinusOutlined, InboxOutlined } from "@ant-design/icons";
+import { PlusOutlined, DeleteOutlined, ReloadOutlined, SwapOutlined, MinusOutlined, InboxOutlined, SearchOutlined } from "@ant-design/icons";
 import { Ingredient, InventoryLog } from "../types";
 import { ingredientAPI } from "../api/ingredientAPI";
 import { inventoryImportAPI } from "../api/inventoryImportAPI";
@@ -58,6 +58,7 @@ const Inventory: React.FC = () => {
   const [packPreview, setPackPreview] = useState<PackagingPlan | null>(null);
   const [packPreviewLoading, setPackPreviewLoading] = useState(false);
   const [packSubmitting, setPackSubmitting] = useState(false);
+  const [packagingSearch, setPackagingSearch] = useState("");
 
   // Đóng gói theo nguyên liệu
   const [ingredientPackagingBatches, setIngredientPackagingBatches] = useState<IngredientPackagingBatch[]>([]);
@@ -65,6 +66,7 @@ const Inventory: React.FC = () => {
   const [showIngredientPackModal, setShowIngredientPackModal] = useState(false);
   const [ingredientPackForm] = Form.useForm();
   const [ingredientPackSubmitting, setIngredientPackSubmitting] = useState(false);
+  const [ingredientPackagingSearch, setIngredientPackagingSearch] = useState("");
 
   // Nhập kho nguyên liệu vật tư
   const [materials, setMaterials] = useState<PackagingMaterial[]>([]);
@@ -564,6 +566,17 @@ const Inventory: React.FC = () => {
     };
   });
 
+  const filteredPackagingSummary = packagingSummary.filter((row) => {
+    if (!packagingSearch.trim()) return true;
+    const q = packagingSearch.trim().toLowerCase();
+    return `${row.product_name || ''} ${row.variant_name || ''}`.toLowerCase().includes(q);
+  });
+
+  const filteredIngredientPackagingSummary = ingredientPackagingSummary.filter((row) => {
+    if (!ingredientPackagingSearch.trim()) return true;
+    return (row.ingredient_name || '').toLowerCase().includes(ingredientPackagingSearch.trim().toLowerCase());
+  });
+
   // Group variants by product for the packaging Select's optGroup
   const variantsByProduct = variants.reduce((acc: Record<string, ProductVariant[]>, v) => {
     const key = v.product_name || `Sản phẩm #${v.product_id}`;
@@ -710,7 +723,15 @@ const Inventory: React.FC = () => {
                     label: "Đóng gói theo món",
                     children: (
               <>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16, gap: 12 }}>
+                  <Input
+                    placeholder="Tìm kiếm theo tên sản phẩm, biến thể..."
+                    prefix={<SearchOutlined style={{ color: '#9ca3af' }} />}
+                    value={packagingSearch}
+                    onChange={(e) => setPackagingSearch(e.target.value)}
+                    allowClear
+                    style={{ width: 320, borderRadius: 10 }}
+                  />
                   <Button
                     type="primary"
                     icon={<InboxOutlined />}
@@ -721,7 +742,7 @@ const Inventory: React.FC = () => {
                 </div>
                 <Table
                   rowKey="key"
-                  dataSource={packagingSummary}
+                  dataSource={filteredPackagingSummary}
                   loading={loading}
                   pagination={false}
                   locale={{ emptyText: "Chưa có túi đóng gói nào" }}
@@ -831,7 +852,15 @@ const Inventory: React.FC = () => {
                     label: "Đóng gói theo nguyên liệu",
                     children: (
                       <>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16, gap: 12 }}>
+                          <Input
+                            placeholder="Tìm kiếm theo tên nguyên liệu..."
+                            prefix={<SearchOutlined style={{ color: '#9ca3af' }} />}
+                            value={ingredientPackagingSearch}
+                            onChange={(e) => setIngredientPackagingSearch(e.target.value)}
+                            allowClear
+                            style={{ width: 320, borderRadius: 10 }}
+                          />
                           <Button
                             type="primary"
                             icon={<InboxOutlined />}
@@ -842,7 +871,7 @@ const Inventory: React.FC = () => {
                         </div>
                         <Table
                           rowKey="key"
-                          dataSource={ingredientPackagingSummary}
+                          dataSource={filteredIngredientPackagingSummary}
                           loading={loading}
                           pagination={false}
                           locale={{ emptyText: "Chưa có gói nguyên liệu nào" }}
