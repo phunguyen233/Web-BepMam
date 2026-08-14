@@ -195,7 +195,7 @@ const Inventory: React.FC = () => {
             onClick={() => {
               Modal.confirm({
                 title: 'Xác nhận xóa',
-                content: 'Bạn có chắc chắn muốn xóa phiếu nhập này?',
+                content: 'Xóa phiếu nhập này? Số lượng đã nhập sẽ được trừ lại khỏi tồn kho vật tư.',
                 okText: 'Xóa',
                 cancelText: 'Hủy',
                 onOk: () => handleDeleteMaterialImport(record.id),

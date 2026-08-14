@@ -182,6 +182,8 @@ exports.deleteBatch = async (req, res, next) => {
       );
     }
 
+    await client.query('DELETE FROM packaging_logs WHERE packaging_batch_id = $1', [id]);
+    await client.query('DELETE FROM packaging_batch_items WHERE packaging_batch_id = $1', [id]);
     await client.query('DELETE FROM packaging_batches WHERE id = $1', [id]);
 
     await client.query('COMMIT');

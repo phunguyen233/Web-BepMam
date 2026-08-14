@@ -151,6 +151,7 @@ exports.deleteBatch = async (req, res, next) => {
       [batch.ingredient_id, restoreQuantity, `Hoàn kho do xóa lô đóng gói nguyên liệu ${batch.batch_code}`, shop_id]
     );
 
+    await client.query('DELETE FROM ingredient_packaging_logs WHERE batch_id = $1', [id]);
     await client.query('DELETE FROM ingredient_packaging_batches WHERE id = $1', [id]);
 
     await client.query('COMMIT');
