@@ -471,12 +471,12 @@ export default function Products() {
       `}</style>
 
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 32 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', rowGap: 16, alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 32 }}>
         <div>
           <h1 style={{ fontSize: 24, fontWeight: 'bold', color: '#111', margin: 0 }}>Quản lý sản phẩm</h1>
           <div style={{ fontSize: 14, color: '#6b7280', marginTop: 4 }}>Thêm, sửa, xóa và quản lý tất cả sản phẩm cùng biến thể của cửa hàng</div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
           <Input
             placeholder="Tìm kiếm sản phẩm..."
             value={searchTerm}

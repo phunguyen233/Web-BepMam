@@ -688,7 +688,7 @@ const Orders = () => {
 
 
         <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', rowGap: 12, justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
                 <h2 style={{ fontSize: 24, fontWeight: 'bold', color: '#111', margin: 0 }}
                     >
                         Quản lý đơn hàng</h2>
@@ -715,6 +715,7 @@ const Orders = () => {
             <div style={{
                 marginBottom: 24,
                 display: 'flex',
+                flexWrap: 'wrap',
                 gap: 12,
                 padding: 20,
                 background: '#fafafa',
@@ -1194,7 +1195,7 @@ const Orders = () => {
                             </Select>
                         ) : (
                             <div>
-                                <div style={{ display: 'flex', gap: 8 }}>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                                     <Input
                                         placeholder={customerMode === 'walkin' ? "Tên khách hàng (không bắt buộc)" : "Tên khách hàng"}
                                         value={newCustomerName}
@@ -1251,7 +1252,7 @@ const Orders = () => {
                     <div style={{ border: '1px solid #d9d9d9', padding: '16px', marginBottom: '16px', borderRadius: '6px' }}>
                         <h4>Sản phẩm trong đơn</h4>
                         {orderItems.map((item, index) => (
-                            <div key={index} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                            <div key={index} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                                 <span>{item.ten_san_pham}{item.ten_bien_the ? ` (${item.ten_bien_the})` : ''}</span>
                                 <InputNumber
                                     min={1}
@@ -1271,7 +1272,7 @@ const Orders = () => {
                             </div>
                         ))}
 
-                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '16px' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginTop: '16px' }}>
                             <Select
                                 placeholder="Chọn sản phẩm"
                                 style={{ flex: 1 }}

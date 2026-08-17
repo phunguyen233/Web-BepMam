@@ -355,7 +355,7 @@ const InventoryExports = () => {
 
   return (
     <Card bordered={false} style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", rowGap: 12, justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <h2 style={{ fontSize: 24, fontWeight: "bold", color: "#111", margin: 0 }}>Xuất kho</h2>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={handleReload}>Tải lại</Button>

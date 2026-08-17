@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import { Layout, ConfigProvider } from "antd";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 import RequireAuth from "./components/RequireAuth";
+import useIsMobile from "./hooks/useIsMobile";
 import Dashboard from "./pages/Dashboard";
 import Products from "./pages/Products";
 import Categories from "./pages/Categories";
@@ -23,7 +24,8 @@ import { AuthProvider, useAuth } from "./contexts/AuthContext";
 const { Content, Sider } = Layout;
 
 function InnerApp() {
-  const { token, sidebarCollapsed } = useAuth();
+  const { token, sidebarCollapsed, mobileSidebarOpen, setMobileSidebarOpen } = useAuth();
+  const isMobile = useIsMobile();
   const currentUser = React.useMemo(() => {
     try {
       const raw = localStorage.getItem('user');
@@ -35,14 +37,30 @@ function InnerApp() {
 
   const isStaff = currentUser?.role === 'staff';
 
+  // Crossing back to desktop should always leave the mobile drawer closed, so it
+  // doesn't reappear open next time the viewport shrinks below the breakpoint.
+  useEffect(() => {
+    if (!isMobile) setMobileSidebarOpen(false);
+  }, [isMobile, setMobileSidebarOpen]);
+
+  // On mobile the sidebar is an overlay drawer (hidden unless explicitly opened) instead of
+  // the desktop's permanently-reserved column, so it never pushes page content around.
+  const siderCollapsed = isMobile ? !mobileSidebarOpen : sidebarCollapsed;
+
   return (
     <Router>
       {token ? (
         <Layout style={{ minHeight: '100vh' }}>
+          {isMobile && mobileSidebarOpen && (
+            <div
+              onClick={() => setMobileSidebarOpen(false)}
+              style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 9 }}
+            />
+          )}
           <Sider
             width={280}
             collapsedWidth={0}
-            collapsed={sidebarCollapsed}
+            collapsed={siderCollapsed}
             style={{
               background: '#fff',
               position: 'fixed',
@@ -56,9 +74,15 @@ function InnerApp() {
           >
             <Sidebar />
           </Sider>
-          <Layout style={{ marginLeft: sidebarCollapsed ? 0 : 280 }}>
+          <Layout style={{ marginLeft: isMobile ? 0 : (sidebarCollapsed ? 0 : 280) }}>
             <Header />
-            <Content style={{ margin: '24px 16px', padding: 24, background: '#fff', minHeight: '100vh' }}>
+            <Content style={{
+              margin: isMobile ? '12px 8px' : '24px 16px',
+              padding: isMobile ? 12 : 24,
+              background: '#fff',
+              minHeight: '100vh',
+              overflowX: 'hidden',
+            }}>
               <Routes>
                 <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
                 <Route path="/" element={<RequireAuth><Dashboard /></RequireAuth>} />

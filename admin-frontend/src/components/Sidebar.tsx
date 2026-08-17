@@ -2,10 +2,15 @@ import { Link, useLocation } from "react-router-dom";
 import { Menu, type MenuProps } from "antd";
 import { HomeOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, ExportOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined } from "@ant-design/icons";
 import { useAuth } from "../contexts/AuthContext";
+import useIsMobile from "../hooks/useIsMobile";
 
 export default function Sidebar() {
   const location = useLocation();
-  const { sidebarCollapsed } = useAuth();
+  const { sidebarCollapsed, setMobileSidebarOpen } = useAuth();
+  const isMobile = useIsMobile();
+  // On mobile the drawer is either fully open (280px, full labels) or fully hidden (0px) -
+  // there's no icon-only rail state, so ignore the persisted desktop collapse preference here.
+  const effectiveCollapsed = isMobile ? false : sidebarCollapsed;
 
   const currentUserRole = (() => {
     try {
@@ -99,7 +104,7 @@ export default function Sidebar() {
         }}>
           <ShopOutlined />
         </div>
-        {!sidebarCollapsed && (
+        {!effectiveCollapsed && (
           <div style={{ display: 'flex', flexDirection: 'column', whiteSpace: 'nowrap' }}>
             <span style={{ fontWeight: 'bold', fontSize: '18px', color: '#16a34a', lineHeight: 1.2 }}>Admin</span>
             <span style={{ fontSize: '12px', color: '#6b7280' }}>Quản trị cửa hàng</span>
@@ -110,8 +115,9 @@ export default function Sidebar() {
         mode="inline"
         selectedKeys={[location.pathname]}
         style={{ flex: 1, borderRight: 0 }}
-        inlineCollapsed={sidebarCollapsed}
+        inlineCollapsed={effectiveCollapsed}
         items={menuItems}
+        onClick={() => { if (isMobile) setMobileSidebarOpen(false); }}
       />
     </div>
   );

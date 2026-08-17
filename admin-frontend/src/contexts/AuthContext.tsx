@@ -5,6 +5,10 @@ type AuthContextType = {
   setToken: (t: string | null) => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (c: boolean) => void;
+  // Mobile drawer open/closed - deliberately NOT persisted like sidebarCollapsed, since it's
+  // a transient overlay state that shouldn't leak into the desktop push-sidebar preference.
+  mobileSidebarOpen: boolean;
+  setMobileSidebarOpen: (o: boolean) => void;
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -19,6 +23,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
 
   const setToken = (t: string | null) => {
     try {
@@ -58,7 +63,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   return (
-    <AuthContext.Provider value={{ token, setToken, sidebarCollapsed, setSidebarCollapsed }}>
+    <AuthContext.Provider value={{ token, setToken, sidebarCollapsed, setSidebarCollapsed, mobileSidebarOpen, setMobileSidebarOpen }}>
       {children}
     </AuthContext.Provider>
   );

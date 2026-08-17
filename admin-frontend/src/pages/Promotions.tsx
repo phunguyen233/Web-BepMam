@@ -180,7 +180,7 @@ const Promotions = () => {
 
   return (
     <Card bordered={false} style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", rowGap: 12, justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <h2 style={{ fontSize: 24, fontWeight: "bold", color: "#111", margin: 0 }}>Quản lý khuyến mại</h2>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={fetchPromotions}>Tải lại</Button>
@@ -195,7 +195,7 @@ const Promotions = () => {
         </Space>
       </div>
 
-      <div style={{ marginBottom: 24, display: "flex", gap: 12, padding: 20, background: "#fafafa", borderRadius: 16 }}>
+      <div style={{ marginBottom: 24, display: "flex", flexWrap: "wrap", gap: 12, padding: 20, background: "#fafafa", borderRadius: 16 }}>
         <Input
           placeholder="Tìm theo mã hoặc tên khuyến mại..."
           value={query}

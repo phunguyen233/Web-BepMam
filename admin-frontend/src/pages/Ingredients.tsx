@@ -596,8 +596,8 @@ const Ingredients: React.FC = () => {
             label: 'Nguyên liệu chế biến',
             children: (
               <>
-                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', marginBottom: 24 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'flex-end', marginBottom: 24 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
                     <Input
                       placeholder="Tìm kiếm nguyên liệu..."
                       value={search}
@@ -695,8 +695,8 @@ const Ingredients: React.FC = () => {
             label: 'Nguyên liệu vật tư',
             children: (
               <>
-                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', marginBottom: 24 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'flex-end', marginBottom: 24 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
                     <Input
                       placeholder="Tìm kiếm vật tư..."
                       value={materialSearch}

@@ -293,7 +293,7 @@ const Recipes: React.FC = () => {
   return (
     <div style={{ padding: '24px', backgroundColor: THEME.bgPage, minHeight: '100vh' }}>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', rowGap: 12, justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
         <div>
           <Title level={4} style={{ margin: 0, color: '#1e293b' }}>Quản lý công thức</Title>
           <Text type="secondary">Danh sách công thức theo từng biến thể sản phẩm và giá cost nguyên liệu thực tế</Text>

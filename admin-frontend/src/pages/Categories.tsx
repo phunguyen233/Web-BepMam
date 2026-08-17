@@ -155,12 +155,12 @@ const Categories: React.FC = () => {
       </div>
 
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 32 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', rowGap: 16, justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 32 }}>
         <div>
            <h1 style={{ fontSize: 28, fontWeight: 'bold', color: '#111', margin: 0, letterSpacing: '-0.025em' }}>Quản lý danh mục</h1>
-           <div style={{ fontSize: 14, color: '#6b7280', marginTop: 8 }}>Thêm, sửa, xóa và quản lý các danh mục sản phẩm</div>  
+           <div style={{ fontSize: 14, color: '#6b7280', marginTop: 8 }}>Thêm, sửa, xóa và quản lý các danh mục sản phẩm</div>
         </div>
-        <div style={{ display: 'flex', gap: 16 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
            <Input
              placeholder="Tìm kiếm danh mục..."
              value={search}
@@ -187,7 +187,7 @@ const Categories: React.FC = () => {
       {/* Stats Cards */}
       <div style={{ display: 'flex', gap: 24, marginBottom: 32 }}>
         {/* Card 1 */}
-        <div style={{ backgroundColor: '#fff', padding: '16px 20px', borderRadius: 16, display: 'flex', alignItems: 'center', gap: 16, border: '1px solid #f3f4f6', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)', width: 320 }}>
+        <div style={{ backgroundColor: '#fff', padding: '16px 20px', borderRadius: 16, display: 'flex', alignItems: 'center', gap: 16, border: '1px solid #f3f4f6', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)', width: 320, maxWidth: '100%' }}>
            <div style={{ width: 40, height: 40, borderRadius: '50%', backgroundColor: '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <ShoppingOutlined style={{ fontSize: 18, color: '#16a34a' }} />
            </div>

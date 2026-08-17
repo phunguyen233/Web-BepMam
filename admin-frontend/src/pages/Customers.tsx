@@ -223,7 +223,7 @@ const Customers: React.FC = () => {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', rowGap: 12, justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <h2 style={{ fontSize: '24px', fontWeight: 'bold' }}>Quản lý khách hàng</h2>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={handleReloadPage}>
