@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Table, Button, Modal, Form, Input, Select, Space, message, DatePicker, InputNumber, Tag, Card, Dropdown, Radio } from "antd";
 import { EyeOutlined, EditOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, CarOutlined } from "@ant-design/icons";
-import dayjs from 'dayjs';
+import dayjs, { Dayjs } from 'dayjs';
 import { orderAPI, Order, OrderStatus } from "../api/orderAPI";
 import { productAPI } from "../api/productAPI";
 import { productVariantAPI } from "../api/productVariantAPI";
@@ -30,6 +30,7 @@ const Orders = () => {
     const [loading, setLoading] = useState(false);
     const [query, setQuery] = useState("");
     const [selectedStatus, setSelectedStatus] = useState<'all' | OrderStatus>('all');
+    const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
     const [detail, setDetail] = useState<Order | null>(null);
     const [showAddModal, setShowAddModal] = useState(false);
     const [editingOrderId, setEditingOrderId] = useState<number | null>(null);
@@ -643,9 +644,22 @@ const Orders = () => {
         }
     };
 
-    // client-side filter based on selectedStatus (creation date YYYY-MM-DD)
+    // Highlights the "Đơn hàng hôm nay" button as active when dateRange happens to be exactly today
+    const isTodayFilterActive = !!dateRange && !!dateRange[0] && !!dateRange[1]
+        && dateRange[0].isSame(dayjs(), 'day') && dateRange[1].isSame(dayjs(), 'day');
+
+    // client-side filter based on selectedStatus and dateRange (filters by delivery_time -
+    // "thời gian nhận" - not created_at, since staff care about when the order is due, not
+    // when it was placed; orders with no delivery_time set are excluded once a range is chosen)
     const displayedOrders = orders.filter(o => {
         if (selectedStatus !== 'all' && o.status !== selectedStatus) return false;
+        if (dateRange && dateRange[0] && dateRange[1]) {
+            if (!o.delivery_time) return false;
+            const deliveryTime = dayjs(o.delivery_time);
+            if (deliveryTime.isBefore(dateRange[0].startOf('day')) || deliveryTime.isAfter(dateRange[1].endOf('day'))) {
+                return false;
+            }
+        }
         return true;
     });
     const totalOrders = orders.length;
@@ -728,6 +742,20 @@ const Orders = () => {
                     <Select.Option value="completed">Hoàn thành</Select.Option>
                     <Select.Option value="cancelled">Đã hủy</Select.Option>
                 </Select>
+                <DatePicker.RangePicker
+                    value={dateRange as any}
+                    onChange={(values) => setDateRange(values as [Dayjs | null, Dayjs | null] | null)}
+                    format="DD/MM/YYYY"
+                    placeholder={["Thời gian nhận từ", "Đến"]}
+                    allowClear
+                    style={{ width: 260, borderRadius: 10 }}
+                />
+                <Button
+                    type={isTodayFilterActive ? "primary" : "default"}
+                    onClick={() => setDateRange(isTodayFilterActive ? null : [dayjs().startOf('day'), dayjs().endOf('day')])}
+                >
+                    Đơn hàng hôm nay
+                </Button>
             </div>
             {/* Stats Cards */}
 <div
