@@ -34,6 +34,7 @@ const productPackagingMaterialsRoutes = require('./routes/productPackagingMateri
 const reportsRoutes = require('./routes/reports');
 const paymentRoutes = require('./routes/payment');
 const adminRoutes = require('./routes/admin');
+const branchesRoutes = require('./routes/branches');
 
 const app = express();
 app.use(cors());
@@ -82,6 +83,7 @@ app.use('/api/packaging-material-logs', verifyAdminToken, packagingMaterialLogsR
 app.use('/api/promotions', verifyAdminToken, promotionsRoutes);
 app.use('/api/inventory-exports', verifyAdminToken, inventoryExportsRoutes);
 app.use('/api/product-packaging-materials', verifyAdminToken, productPackagingMaterialsRoutes);
+app.use('/api/branches', branchesRoutes); // per-route middleware inside (staff can read, only admin writes)
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Không tìm thấy tài nguyên' });

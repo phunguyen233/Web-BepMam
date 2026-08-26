@@ -1,18 +1,25 @@
 const db = require('../config/db');
 const { uploadImage, deleteImage } = require('../utils/cloudinaryUpload');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllProducts = async (req, res, next) => {
   try {
     const { active, category_id, search } = req.query;
     // Support both admin token and API key authentication
     const shop_id = req.user.shop_id;
-    console.log('getAllProducts called with shop_id:', shop_id, 'headers:', req.headers['x-api-key']);
+    // Storefront (role 'shop') always sees the whole shop's catalog regardless of branch.
+    const branch_id = await getEffectiveBranchId(req);
     const filters = [];
     const values = [];
 
     // Always filter by shop_id
     values.push(shop_id);
     filters.push(`p.shop_id = $${values.length}`);
+
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`p.branch_id = $${values.length}`);
+    }
 
     if (active !== undefined) {
       values.push(active === 'true');
@@ -68,13 +75,21 @@ exports.getProductById = async (req, res, next) => {
     const { id } = req.params;
     // Support both admin token and API key authentication
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['p.id = $1', 'p.shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`p.branch_id = $${values.length}`);
+    }
 
     const query = `SELECT p.*, c.name AS category_name
                    FROM products p
                    LEFT JOIN categories c ON p.category_id = c.id
-                   WHERE p.id = $1 AND p.shop_id = $2`;
+                   WHERE ${filters.join(' AND ')}`;
 
-    const result = await db.query(query, [id, shop_id]);
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
@@ -129,6 +144,7 @@ exports.createProduct = async (req, res, next) => {
   try {
     const { name, price, cost_price, description, image_url, category_id, is_active } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await resolveBranchForWrite(req);
 
     if (!name || !price) {
       return res.status(400).json({ error: 'Tên và giá là bắt buộc' });
@@ -142,10 +158,10 @@ exports.createProduct = async (req, res, next) => {
     const product_code = 'SP' + nextNumber.toString();
 
     const result = await db.query(
-      `INSERT INTO products (name, price, cost_price, description, image_url, category_id, shop_id, is_active, product_code)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO products (name, price, cost_price, description, image_url, category_id, shop_id, is_active, product_code, branch_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
-      [name, price, cost_price || 0, description, image_url, category_id, shop_id, is_active !== false, product_code]
+      [name, price, cost_price || 0, description, image_url, category_id, shop_id, is_active !== false, product_code, branch_id]
     );
     const product = result.rows[0];
 
@@ -167,6 +183,7 @@ exports.createProductWithImage = async (req, res, next) => {
   try {
     const { name, price, cost_price, description, category_id, is_active, image_base64 } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await resolveBranchForWrite(req);
 
     if (!name || !price) {
       return res.status(400).json({ error: 'Tên và giá là bắt buộc' });
@@ -191,10 +208,10 @@ exports.createProductWithImage = async (req, res, next) => {
     }
 
     const result = await db.query(
-      `INSERT INTO products (name, price, cost_price, description, image_url, category_id, shop_id, is_active, product_code)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO products (name, price, cost_price, description, image_url, category_id, shop_id, is_active, product_code, branch_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
-      [name, price, cost_price || 0, description, imageUrl, category_id, shop_id, is_active !== false, product_code]
+      [name, price, cost_price || 0, description, imageUrl, category_id, shop_id, is_active !== false, product_code, branch_id]
     );
     const product = result.rows[0];
 
@@ -220,12 +237,20 @@ exports.updateProduct = async (req, res, next) => {
     const { id } = req.params;
     const { name, price, cost_price, description, image_url, category_id, is_active, product_code } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $9', 'shop_id = $10'];
+    const values = [name, price, cost_price || 0, description, image_url, category_id, is_active !== false, product_code, id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
 
     const query = `UPDATE products SET name = $1, price = $2, cost_price = $3, description = $4,
       image_url = $5, category_id = $6, is_active = $7, product_code = $8
-     WHERE id = $9 AND shop_id = $10 RETURNING *`;
+     WHERE ${filters.join(' AND ')} RETURNING *`;
 
-    const result = await db.query(query, [name, price, cost_price || 0, description, image_url, category_id, is_active !== false, product_code, id, shop_id]);
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
@@ -240,6 +265,7 @@ exports.updateProductWithImage = async (req, res, next) => {
     const { id } = req.params;
     const { name, price, cost_price, description, category_id, is_active, image_base64, old_image_url, product_code } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
 
     let imageUrl = old_image_url;
 
@@ -252,11 +278,18 @@ exports.updateProductWithImage = async (req, res, next) => {
       imageUrl = uploadResult.url;
     }
 
+    const filters = ['id = $9', 'shop_id = $10'];
+    const values = [name, price, cost_price || 0, description, imageUrl, category_id, is_active !== false, product_code, id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
     const query = `UPDATE products SET name = $1, price = $2, cost_price = $3, description = $4,
       image_url = $5, category_id = $6, is_active = $7, product_code = $8
-     WHERE id = $9 AND shop_id = $10 RETURNING *`;
+     WHERE ${filters.join(' AND ')} RETURNING *`;
 
-    const result = await db.query(query, [name, price, cost_price || 0, description, imageUrl, category_id, is_active !== false, product_code, id, shop_id]);
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
@@ -274,10 +307,18 @@ exports.deleteProduct = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
 
-    const query = 'DELETE FROM products WHERE id = $1 AND shop_id = $2 RETURNING id, image_url';
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
 
-    const result = await db.query(query, [id, shop_id]);
+    const query = `DELETE FROM products WHERE ${filters.join(' AND ')} RETURNING id, image_url`;
+
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }

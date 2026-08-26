@@ -17,6 +17,7 @@ import Ingredients from "./pages/Ingredients";
 import Recipes from "./pages/Recipes";
 import ApiKey from "./pages/ApiKey";
 import Staffs from "./pages/Staffs";
+import Branches from "./pages/Branches";
 import Reports from "./pages/Reports";
 import Auth from "./pages/Auth";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
@@ -96,6 +97,7 @@ function InnerApp() {
                 <Route path="/inventory" element={<RequireAuth><Inventory /></RequireAuth>} />
                 <Route path="/inventory-exports" element={<RequireAuth><InventoryExports /></RequireAuth>} />
                 <Route path="/staffs" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Staffs /></RequireAuth>} />
+                <Route path="/branches" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Branches /></RequireAuth>} />
                 <Route path="/reports" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Reports /></RequireAuth>} />
                 <Route path="/api-key" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ApiKey /></RequireAuth>} />
                 <Route path="*" element={<RequireAuth><Dashboard /></RequireAuth>} />

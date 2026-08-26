@@ -1,13 +1,19 @@
 const db = require('../config/db');
 const { getConversionFactor } = require('../utils/inventoryAllocation');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllBatches = async (req, res, next) => {
   try {
     const { ingredient_id } = req.query;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
 
     const filters = ['ipb.shop_id = $1'];
     const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`ipb.branch_id = $${values.length}`);
+    }
     if (ingredient_id) {
       values.push(ingredient_id);
       filters.push(`ipb.ingredient_id = $${values.length}`);
@@ -47,6 +53,8 @@ exports.createBatch = async (req, res, next) => {
 
     await client.query('BEGIN');
 
+    const branch_id = await resolveBranchForWrite(req, client);
+
     const ingredientResult = await client.query(
       'SELECT id, name, unit_id, stock_quantity, avg_price FROM ingredients WHERE id = $1 AND shop_id = $2',
       [ingredient_id, shop_id]
@@ -80,9 +88,9 @@ exports.createBatch = async (req, res, next) => {
       [totalNeeded, ingredient_id, shop_id]
     );
     await client.query(
-      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, 'export', $2, $3, $4)`,
-      [ingredient_id, totalNeeded, `Đóng gói ${quantity} gói ${ingredient.name}`, shop_id]
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, branch_id)
+       VALUES ($1, 'export', $2, $3, $4, $5)`,
+      [ingredient_id, totalNeeded, `Đóng gói ${quantity} gói ${ingredient.name}`, shop_id, branch_id]
     );
 
     const unitCost = perPackInIngredientUnit * Number(ingredient.avg_price || 0);
@@ -95,16 +103,16 @@ exports.createBatch = async (req, res, next) => {
 
     const batchResult = await client.query(
       `INSERT INTO ingredient_packaging_batches
-         (batch_code, ingredient_id, quantity, remaining_quantity, quantity_per_pack, unit_id, unit_cost, shop_id, created_by, status, expires_at)
-       VALUES ($1, $2, $3, $3, $4, $5, $6, $7, $8, 'active', $9) RETURNING *`,
-      [batch_code, ingredient_id, Number(quantity), perPackInIngredientUnit, ingredient.unit_id, unitCost, shop_id, created_by, expires_at || null]
+         (batch_code, ingredient_id, quantity, remaining_quantity, quantity_per_pack, unit_id, unit_cost, shop_id, created_by, status, expires_at, branch_id)
+       VALUES ($1, $2, $3, $3, $4, $5, $6, $7, $8, 'active', $9, $10) RETURNING *`,
+      [batch_code, ingredient_id, Number(quantity), perPackInIngredientUnit, ingredient.unit_id, unitCost, shop_id, created_by, expires_at || null, branch_id]
     );
     const batch = batchResult.rows[0];
 
     await client.query(
-      `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id, created_by)
-       VALUES ($1, NULL, 'import', $2, $3, $4, $5)`,
-      [batch.id, Number(quantity), `Đóng gói ${quantity} gói ${ingredient.name}`, shop_id, created_by]
+      `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id, created_by, branch_id)
+       VALUES ($1, NULL, 'import', $2, $3, $4, $5, $6)`,
+      [batch.id, Number(quantity), `Đóng gói ${quantity} gói ${ingredient.name}`, shop_id, created_by, branch_id]
     );
 
     await client.query('COMMIT');
@@ -125,9 +133,16 @@ exports.deleteBatch = async (req, res, next) => {
 
     await client.query('BEGIN');
 
+    const branch_id = await getEffectiveBranchId(req);
+    const batchFilters = ['id = $1', 'shop_id = $2'];
+    const batchValues = [id, shop_id];
+    if (branch_id) {
+      batchValues.push(branch_id);
+      batchFilters.push(`branch_id = $${batchValues.length}`);
+    }
     const batchResult = await client.query(
-      'SELECT * FROM ingredient_packaging_batches WHERE id = $1 AND shop_id = $2',
-      [id, shop_id]
+      `SELECT * FROM ingredient_packaging_batches WHERE ${batchFilters.join(' AND ')}`,
+      batchValues
     );
     if (batchResult.rows.length === 0) {
       await client.query('ROLLBACK');
@@ -146,9 +161,9 @@ exports.deleteBatch = async (req, res, next) => {
       [restoreQuantity, batch.ingredient_id, shop_id]
     );
     await client.query(
-      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, 'adjust', $2, $3, $4)`,
-      [batch.ingredient_id, restoreQuantity, `Hoàn kho do xóa lô đóng gói nguyên liệu ${batch.batch_code}`, shop_id]
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, branch_id)
+       VALUES ($1, 'adjust', $2, $3, $4, $5)`,
+      [batch.ingredient_id, restoreQuantity, `Hoàn kho do xóa lô đóng gói nguyên liệu ${batch.batch_code}`, shop_id, batch.branch_id]
     );
 
     await client.query('DELETE FROM ingredient_packaging_logs WHERE batch_id = $1', [id]);

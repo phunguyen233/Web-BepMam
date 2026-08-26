@@ -1,15 +1,25 @@
 const db = require('../config/db');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllInventoryLogs = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['il.shop_id = $1'];
+    const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`il.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT il.*, i.name AS ingredient_name
        FROM inventory_logs il
        LEFT JOIN ingredients i ON il.ingredient_id = i.id
-       WHERE il.shop_id = $1
+       WHERE ${filters.join(' AND ')}
        ORDER BY il.id`,
-      [shop_id]
+      values
     );
     res.json(result.rows);
   } catch (error) {
@@ -21,12 +31,21 @@ exports.getInventoryLogById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['il.id = $1', 'il.shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`il.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT il.*, i.name AS ingredient_name
        FROM inventory_logs il
        LEFT JOIN ingredients i ON il.ingredient_id = i.id
-       WHERE il.id = $1 AND il.shop_id = $2`,
-      [id, shop_id]
+       WHERE ${filters.join(' AND ')}`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nhật ký kho' });
@@ -41,6 +60,7 @@ exports.createInventoryLog = async (req, res, next) => {
   try {
     const { ingredient_id, change_type, quantity, note } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await resolveBranchForWrite(req);
 
     if (!['import', 'export', 'adjust'].includes(change_type)) {
       return res.status(400).json({ error: 'change_type phải là import, export hoặc adjust' });
@@ -56,9 +76,9 @@ exports.createInventoryLog = async (req, res, next) => {
     }
 
     const result = await db.query(
-      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [ingredient_id, change_type, quantity, note, shop_id]
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, branch_id)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [ingredient_id, change_type, quantity, note, shop_id, branch_id]
     );
 
     // Every logged movement represents a real stock change: import/adjust add to stock,
@@ -80,12 +100,20 @@ exports.updateInventoryLog = async (req, res, next) => {
     const { id } = req.params;
     const { ingredient_id, change_type, quantity, note } = req.body;
     const shop_id = req.user.shop_id;
-    
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $5', 'shop_id = $6'];
+    const values = [ingredient_id, change_type, quantity, note, id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `UPDATE inventory_logs
        SET ingredient_id = $1, change_type = $2, quantity = $3, note = $4
-       WHERE id = $5 AND shop_id = $6 RETURNING *`,
-      [ingredient_id, change_type, quantity, note, id, shop_id]
+       WHERE ${filters.join(' AND ')} RETURNING *`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nhật ký kho' });
@@ -100,7 +128,16 @@ exports.deleteInventoryLog = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
-    const result = await db.query('DELETE FROM inventory_logs WHERE id = $1 AND shop_id = $2 RETURNING id', [id, shop_id]);
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
+    const result = await db.query(`DELETE FROM inventory_logs WHERE ${filters.join(' AND ')} RETURNING id`, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nhật ký kho' });
     }

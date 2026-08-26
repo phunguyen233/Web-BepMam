@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { Menu, type MenuProps } from "antd";
-import { HomeOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, ExportOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined } from "@ant-design/icons";
+import { HomeOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, ExportOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined, ClusterOutlined } from "@ant-design/icons";
 import { useAuth } from "../contexts/AuthContext";
 import useIsMobile from "../hooks/useIsMobile";
 
@@ -74,6 +74,11 @@ export default function Sidebar() {
       label: <Link to="/promotions">Khuyến mại</Link>,
     },
     ...(currentUserRole !== 'staff' ? [
+      {
+        key: "/branches",
+        icon: <ClusterOutlined />,
+        label: <Link to="/branches">Chi nhánh</Link>,
+      },
       {
         key: "/staffs",
         icon: <UserOutlined />,

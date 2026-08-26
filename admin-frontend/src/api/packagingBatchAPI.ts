@@ -14,7 +14,7 @@ export const packagingBatchAPI = {
     return res.data;
   },
 
-  create: async (payload: { product_variant_id: number; quantity: number; note?: string }): Promise<PackagingBatch> => {
+  create: async (payload: { product_variant_id: number; quantity: number; note?: string; packaging_materials?: { packaging_material_id: number; quantity: number }[] }): Promise<PackagingBatch> => {
     const res = await axiosClient.post("/packaging-batches", payload);
     return res.data;
   },

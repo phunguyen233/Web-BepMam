@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Button, Card, Table, Modal, Form, Input, Select, Space, message, Popconfirm, Typography, Tag } from 'antd';
 import { PlusOutlined, DeleteOutlined, UserAddOutlined, EditOutlined } from '@ant-design/icons';
 import { staffAPI } from '../api/staffAPI';
+import { branchAPI, Branch } from '../api/branchAPI';
 
 const { Title } = Typography;
 
@@ -12,6 +13,7 @@ const ROLE_LABELS: Record<string, { text: string; color: string }> = {
 
 const Staffs: React.FC = () => {
   const [staffs, setStaffs] = useState<any[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [modalVisible, setModalVisible] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -34,8 +36,19 @@ const Staffs: React.FC = () => {
     }
   };
 
+  const fetchBranches = async () => {
+    try {
+      const data = await branchAPI.getAll();
+      setBranches(data);
+    } catch (error: any) {
+      console.error(error);
+      message.error(error?.response?.data?.error || 'Không tải được danh sách chi nhánh');
+    }
+  };
+
   useEffect(() => {
     fetchStaffs();
+    fetchBranches();
   }, []);
 
   const handleCreateStaff = async (values: any) => {
@@ -46,6 +59,7 @@ const Staffs: React.FC = () => {
         email: values.email,
         password: values.password,
         role: 'staff',
+        branch_id: values.branch_id,
       });
       message.success('Đã tạo tài khoản nhân viên');
       setModalVisible(false);
@@ -75,7 +89,7 @@ const Staffs: React.FC = () => {
 
   const handleEditClick = (record: any) => {
     setEditingStaff(record);
-    editForm.setFieldsValue({ name: record.name, email: record.email, role: record.role });
+    editForm.setFieldsValue({ name: record.name, email: record.email, role: record.role, branch_id: record.branch_id });
     setEditModalVisible(true);
   };
 
@@ -115,6 +129,12 @@ const Staffs: React.FC = () => {
         const cfg = ROLE_LABELS[role] || { text: role, color: 'default' };
         return <Tag color={cfg.color}>{cfg.text}</Tag>;
       },
+    },
+    {
+      title: 'Chi nhánh',
+      dataIndex: 'branch_name',
+      key: 'branch_name',
+      render: (name: string) => name || <span style={{ color: '#9ca3af' }}>Chưa gán</span>,
     },
     {
       title: 'Ngày tạo',
@@ -192,6 +212,18 @@ const Staffs: React.FC = () => {
           >
             <Input.Password placeholder="Nhập mật khẩu" />
           </Form.Item>
+          <Form.Item
+            label="Chi nhánh"
+            name="branch_id"
+            rules={[{ required: true, message: 'Vui lòng chọn chi nhánh' }]}
+            extra="Nhân viên chỉ thấy và thao tác được dữ liệu của chi nhánh này"
+          >
+            <Select placeholder="Chọn chi nhánh">
+              {branches.map((b) => (
+                <Select.Option key={b.id} value={b.id}>{b.name}</Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
           <Form.Item>
             <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <Button onClick={() => setModalVisible(false)}>Hủy</Button>
@@ -232,6 +264,13 @@ const Staffs: React.FC = () => {
             <Select>
               <Select.Option value="staff">Nhân viên</Select.Option>
               <Select.Option value="customer">Khách hàng</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item label="Chi nhánh" name="branch_id">
+            <Select placeholder="Chọn chi nhánh" allowClear>
+              {branches.map((b) => (
+                <Select.Option key={b.id} value={b.id}>{b.name}</Select.Option>
+              ))}
             </Select>
           </Form.Item>
           <Form.Item>

@@ -1,15 +1,25 @@
 const db = require('../config/db');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllCustomers = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['c.shop_id = $1'];
+    const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`c.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT c.*, u.name AS user_name, u.email AS user_email
        FROM customers c
        LEFT JOIN users u ON c.user_id = u.id
-       WHERE c.shop_id = $1
+       WHERE ${filters.join(' AND ')}
        ORDER BY c.id`,
-      [shop_id]
+      values
     );
     res.json(result.rows);
   } catch (error) {
@@ -21,12 +31,21 @@ exports.getCustomerById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['c.id = $1', 'c.shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`c.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT c.*, u.name AS user_name, u.email AS user_email
        FROM customers c
        LEFT JOIN users u ON c.user_id = u.id
-       WHERE c.id = $1 AND c.shop_id = $2`,
-      [id, shop_id]
+       WHERE ${filters.join(' AND ')}`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
@@ -41,6 +60,7 @@ exports.createCustomer = async (req, res, next) => {
   try {
     const { user_id, name, phone, address, total_spent } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await resolveBranchForWrite(req);
 
     // Generate customer_code
     const codeQuery = `SELECT COALESCE(MAX(CAST(SUBSTRING(customer_code FROM 3) AS INTEGER)), 0) + 1 AS next_number
@@ -50,8 +70,8 @@ exports.createCustomer = async (req, res, next) => {
     const customer_code = 'KH' + nextNumber.toString();
 
     const result = await db.query(
-      'INSERT INTO customers (user_id, name, phone, address, total_spent, shop_id, customer_code) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
-      [user_id || null, name, phone, address, total_spent || 0, shop_id, customer_code]
+      'INSERT INTO customers (user_id, name, phone, address, total_spent, shop_id, customer_code, branch_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *',
+      [user_id || null, name, phone, address, total_spent || 0, shop_id, customer_code, branch_id]
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
@@ -64,9 +84,19 @@ exports.updateCustomer = async (req, res, next) => {
     const { id } = req.params;
     const { user_id, name, phone, address, total_spent, customer_code } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $7', 'shop_id = $8'];
+    const values = [user_id || null, name, phone, address, total_spent, customer_code, id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
-      'UPDATE customers SET user_id = $1, name = $2, phone = $3, address = $4, total_spent = $5, customer_code = $6 WHERE id = $7 AND shop_id = $8 RETURNING *',
-      [user_id || null, name, phone, address, total_spent, customer_code, id, shop_id]
+      `UPDATE customers SET user_id = $1, name = $2, phone = $3, address = $4, total_spent = $5, customer_code = $6
+       WHERE ${filters.join(' AND ')} RETURNING *`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
@@ -81,7 +111,16 @@ exports.deleteCustomer = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
-    const result = await db.query('DELETE FROM customers WHERE id = $1 AND shop_id = $2 RETURNING id', [id, shop_id]);
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
+    const result = await db.query(`DELETE FROM customers WHERE ${filters.join(' AND ')} RETURNING id`, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
     }

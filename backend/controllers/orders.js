@@ -3,6 +3,7 @@ const { getIo } = require('../utils/socket');
 const { allocateInventoryForOrderItem } = require('../utils/inventoryAllocation');
 const { priceOrderItems } = require('../utils/orderPricing');
 const { validateAndApplyPromotion } = require('../utils/promotions');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 const getCustomerIdForUser = async (userId, shop_id) => {
   const result = await db.query(
@@ -42,12 +43,18 @@ exports.getAllOrders = async (req, res, next) => {
                ORDER BY o.created_at DESC`;
       values = [shop_id, Number(customerIdFromQuery)];
     } else {
+      const branch_id = await getEffectiveBranchId(req);
+      const filters = ['o.shop_id = $1'];
+      values = [shop_id];
+      if (branch_id) {
+        values.push(branch_id);
+        filters.push(`o.branch_id = $${values.length}`);
+      }
       query = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
                FROM orders o
                LEFT JOIN customers c ON o.customer_id = c.id
-               WHERE o.shop_id = $1
+               WHERE ${filters.join(' AND ')}
                ORDER BY o.created_at DESC`;
-      values = [shop_id];
     }
 
     const result = await db.query(query, values);
@@ -98,6 +105,12 @@ exports.searchOrders = async (req, res, next) => {
       }
       scopeClause = 'AND o.customer_id = $3';
       scopeValues.push(Number(customerIdFromQuery));
+    } else {
+      const branch_id = await getEffectiveBranchId(req);
+      if (branch_id) {
+        scopeClause = 'AND o.branch_id = $3';
+        scopeValues.push(branch_id);
+      }
     }
 
     const result = await db.query(
@@ -161,11 +174,17 @@ exports.getOrderById = async (req, res, next) => {
                     WHERE o.id = $1 AND o.shop_id = $2 AND o.customer_id = $3`;
       orderValues = [id, shop_id, Number(customerIdFromQuery)];
     } else {
+      const branch_id = await getEffectiveBranchId(req);
+      const filters = ['o.id = $1', 'o.shop_id = $2'];
+      orderValues = [id, shop_id];
+      if (branch_id) {
+        orderValues.push(branch_id);
+        filters.push(`o.branch_id = $${orderValues.length}`);
+      }
       orderQuery = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
                     FROM orders o
                     LEFT JOIN customers c ON o.customer_id = c.id
-                    WHERE o.id = $1 AND o.shop_id = $2`;
-      orderValues = [id, shop_id];
+                    WHERE ${filters.join(' AND ')}`;
     }
 
     const orderResult = await db.query(orderQuery, orderValues);
@@ -206,6 +225,8 @@ exports.createOrder = async (req, res, next) => {
 
     await client.query('BEGIN');
 
+    const branch_id = await resolveBranchForWrite(req, client);
+
     // Price every line from product_variants.price - never trust a client-supplied price.
     const { items: pricedItems, subtotal } = await priceOrderItems(client, { shop_id, order_items: orderItemsToInsert });
 
@@ -234,10 +255,10 @@ exports.createOrder = async (req, res, next) => {
     const orderResult = await client.query(
       `INSERT INTO orders
         (customer_id, shipping_address, subtotal, discount_amount, shipping_fee, total_price,
-         status, shop_id, order_code, delivery_time, promotion_id, promotion_code)
-       VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10,$11) RETURNING *`,
+         status, shop_id, order_code, delivery_time, promotion_id, promotion_code, branch_id)
+       VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10,$11,$12) RETURNING *`,
       [validCustomerId, shipping_address, subtotal, discount_amount, validShippingFee, total_price,
-       shop_id, order_code, validDeliveryTime, promotion_id, appliedPromotionCode]
+       shop_id, order_code, validDeliveryTime, promotion_id, appliedPromotionCode, branch_id]
     );
     const newOrder = orderResult.rows[0];
 
@@ -282,9 +303,16 @@ exports.updateOrder = async (req, res, next) => {
 
     await client.query('BEGIN');
 
+    const branch_id = await getEffectiveBranchId(req);
+    const orderFilters = ['id = $1', 'shop_id = $2'];
+    const orderValues = [id, shop_id];
+    if (branch_id) {
+      orderValues.push(branch_id);
+      orderFilters.push(`branch_id = $${orderValues.length}`);
+    }
     const orderResult = await client.query(
-      'SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE',
-      [id, shop_id]
+      `SELECT * FROM orders WHERE ${orderFilters.join(' AND ')} FOR UPDATE`,
+      orderValues
     );
     if (orderResult.rows.length === 0) {
       await client.query('ROLLBACK');
@@ -365,9 +393,17 @@ exports.deleteOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
 
-    const query = 'DELETE FROM orders WHERE id = $1 AND shop_id = $2 RETURNING id';
-    const result = await db.query(query, [id, shop_id]);
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
+    const query = `DELETE FROM orders WHERE ${filters.join(' AND ')} RETURNING id`;
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
@@ -504,6 +540,7 @@ const changeOrderStatus = async (client, { id, shop_id, trang_thai, order, actua
         product_variant_id: item.product_variant_id,
         quantity: item.quantity,
         shop_id,
+        branch_id: order.branch_id,
         order_id: id,
         order_code: orderCode,
       });
@@ -596,7 +633,14 @@ exports.updateOrderStatus = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     await client.query('BEGIN');
-    const orderCheck = await client.query('SELECT * FROM orders WHERE id = $1 AND shop_id = $2 FOR UPDATE', [id, shop_id]);
+    const branch_id = await getEffectiveBranchId(req);
+    const orderFilters = ['id = $1', 'shop_id = $2'];
+    const orderValues = [id, shop_id];
+    if (branch_id) {
+      orderValues.push(branch_id);
+      orderFilters.push(`branch_id = $${orderValues.length}`);
+    }
+    const orderCheck = await client.query(`SELECT * FROM orders WHERE ${orderFilters.join(' AND ')} FOR UPDATE`, orderValues);
     if (orderCheck.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });

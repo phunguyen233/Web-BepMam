@@ -8,11 +8,17 @@ const axiosClient = axios.create({
   baseURL: API_BASE_URL,
 });
 
-// Attach token tự động
+// Attach token + selected branch (from the Header's branch switcher) tự động.
+// Backend ignores this header for staff/storefront roles - it only matters for admin,
+// whose account isn't pinned to one branch and can switch between them.
 axiosClient.interceptors.request.use((config) => {
   const token = localStorage.getItem("token");
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  const branchId = localStorage.getItem("selected_branch_id");
+  if (branchId && config.headers) {
+    config.headers["X-Branch-Id"] = branchId;
   }
   return config;
 });

@@ -1,11 +1,21 @@
 const db = require('../config/db');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllPromotions = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['shop_id = $1'];
+    const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
-      'SELECT * FROM promotions WHERE shop_id = $1 ORDER BY created_at DESC',
-      [shop_id]
+      `SELECT * FROM promotions WHERE ${filters.join(' AND ')} ORDER BY created_at DESC`,
+      values
     );
     res.json(result.rows);
   } catch (error) {
@@ -17,10 +27,16 @@ exports.getPromotionById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
-    const result = await db.query(
-      'SELECT * FROM promotions WHERE id = $1 AND shop_id = $2',
-      [id, shop_id]
-    );
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
+    const result = await db.query(`SELECT * FROM promotions WHERE ${filters.join(' AND ')}`, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });
     }
@@ -59,6 +75,7 @@ const validatePromotionInput = (body) => {
 exports.createPromotion = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await resolveBranchForWrite(req);
     const {
       code, name, description, discount_type, discount_value,
       max_discount_amount, min_order_amount, usage_limit, start_at, end_at, is_active,
@@ -72,13 +89,13 @@ exports.createPromotion = async (req, res, next) => {
     const result = await db.query(
       `INSERT INTO promotions
         (code, name, description, discount_type, discount_value, max_discount_amount,
-         min_order_amount, usage_limit, start_at, end_at, is_active, shop_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+         min_order_amount, usage_limit, start_at, end_at, is_active, shop_id, branch_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
       [
         String(code).trim(), name, description || null, discount_type, discount_value,
         discount_type === 'percentage' ? (max_discount_amount || null) : null,
         min_order_amount || 0, usage_limit || null, start_at, end_at,
-        is_active === undefined ? true : is_active, shop_id,
+        is_active === undefined ? true : is_active, shop_id, branch_id,
       ]
     );
     res.status(201).json(result.rows[0]);
@@ -94,12 +111,19 @@ exports.updatePromotion = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
     const {
       code, name, description, discount_type, discount_value,
       max_discount_amount, min_order_amount, usage_limit, start_at, end_at, is_active,
     } = req.body;
 
-    const existing = await db.query('SELECT * FROM promotions WHERE id = $1 AND shop_id = $2', [id, shop_id]);
+    const existingFilters = ['id = $1', 'shop_id = $2'];
+    const existingValues = [id, shop_id];
+    if (branch_id) {
+      existingValues.push(branch_id);
+      existingFilters.push(`branch_id = $${existingValues.length}`);
+    }
+    const existing = await db.query(`SELECT * FROM promotions WHERE ${existingFilters.join(' AND ')}`, existingValues);
     if (existing.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });
     }
@@ -140,9 +164,18 @@ exports.togglePromotion = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
-      'UPDATE promotions SET is_active = NOT is_active WHERE id = $1 AND shop_id = $2 RETURNING *',
-      [id, shop_id]
+      `UPDATE promotions SET is_active = NOT is_active WHERE ${filters.join(' AND ')} RETURNING *`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });

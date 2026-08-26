@@ -216,7 +216,7 @@ const computeBatchIngredientPlan = async (client, { product_variant_id, shop_id,
 // ingredient x source_type actually drawn from, for callers that need an audit trail
 // (e.g. inventory_export_items) beyond just the aggregate cost.
 // Throws an Error with { status: 400, insufficient } attached when stock can't cover it.
-const consumeRecipeIngredients = async (client, { product_variant_id, quantity, shop_id, order_id, order_code, export_id }) => {
+const consumeRecipeIngredients = async (client, { product_variant_id, quantity, shop_id, branch_id, order_id, order_code, export_id }) => {
   const plan = await computeBatchIngredientPlan(client, { product_variant_id, shop_id, quantity });
 
   if (!plan.hasRecipe) {
@@ -255,9 +255,9 @@ const consumeRecipeIngredients = async (client, { product_variant_id, quantity, 
         [packsToUse, ipBatch.id]
       );
       await client.query(
-        `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id, export_id)
-         VALUES ($1, $2, 'export', $3, $4, $5, $6)`,
-        [ipBatch.id, order_id, packsToUse, `Xuất gói nguyên liệu cho đơn ${order_code}`, shop_id, export_id || null]
+        `INSERT INTO ingredient_packaging_logs (batch_id, order_id, change_type, quantity, note, shop_id, export_id, branch_id)
+         VALUES ($1, $2, 'export', $3, $4, $5, $6, $7)`,
+        [ipBatch.id, order_id, packsToUse, `Xuất gói nguyên liệu cho đơn ${order_code}`, shop_id, export_id || null, branch_id || null]
       );
 
       const batchCost = packsToUse * Number(ipBatch.unit_cost);
@@ -302,9 +302,9 @@ const consumeRecipeIngredients = async (client, { product_variant_id, quantity, 
         [remaining, item.ingredient_id, shop_id]
       );
       await client.query(
-        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, export_id)
-         VALUES ($1, 'export', $2, $3, $4, $5)`,
-        [item.ingredient_id, remaining, `Trừ kho do đơn hàng ${order_code}`, shop_id, export_id || null]
+        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, export_id, branch_id)
+         VALUES ($1, 'export', $2, $3, $4, $5, $6)`,
+        [item.ingredient_id, remaining, `Trừ kho do đơn hàng ${order_code}`, shop_id, export_id || null, branch_id || null]
       );
       const rawCost = remaining * Number(stockRow.avg_price || 0);
       ingredientCost += rawCost;
@@ -335,7 +335,7 @@ const consumeRecipeIngredients = async (client, { product_variant_id, quantity, 
 // shortfall. Mutates DB state (must run inside the caller's transaction) and returns the
 // frozen cost_price for the item.
 // Throws an Error with { status: 400, insufficient } attached when stock can't cover it.
-const allocateInventoryForOrderItem = async (client, { product_variant_id, quantity, shop_id, order_id, order_code }) => {
+const allocateInventoryForOrderItem = async (client, { product_variant_id, quantity, shop_id, branch_id, order_id, order_code }) => {
   let stillNeeded = quantity;
   let bagCost = 0;
 
@@ -358,9 +358,9 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
       [used, batch.id]
     );
     await client.query(
-      `INSERT INTO packaging_logs (packaging_batch_id, order_id, change_type, quantity, note, shop_id)
-       VALUES ($1, $2, 'export', $3, $4, $5)`,
-      [batch.id, order_id, used, `Xuất túi cho đơn ${order_code}`, shop_id]
+      `INSERT INTO packaging_logs (packaging_batch_id, order_id, change_type, quantity, note, shop_id, branch_id)
+       VALUES ($1, $2, 'export', $3, $4, $5, $6)`,
+      [batch.id, order_id, used, `Xuất túi cho đơn ${order_code}`, shop_id, branch_id || null]
     );
 
     bagCost += used * Number(batch.unit_cost);
@@ -372,7 +372,7 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
   }
 
   const { cost: ingredientCost } = await consumeRecipeIngredients(client, {
-    product_variant_id, quantity: stillNeeded, shop_id, order_id, order_code,
+    product_variant_id, quantity: stillNeeded, shop_id, branch_id, order_id, order_code,
   });
 
   // order_items.cost_price is an INTEGER column (VND has no sub-unit), but avg_price/

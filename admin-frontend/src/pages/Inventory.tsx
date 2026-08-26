@@ -59,6 +59,9 @@ const Inventory: React.FC = () => {
   const [packPreviewLoading, setPackPreviewLoading] = useState(false);
   const [packSubmitting, setPackSubmitting] = useState(false);
   const [packagingSearch, setPackagingSearch] = useState("");
+  const [packMaterialLines, setPackMaterialLines] = useState<Array<{ packaging_material_id: number; name: string; unit_symbol?: string; quantity: number }>>([]);
+  const [packSelectedMaterial, setPackSelectedMaterial] = useState<number | undefined>(undefined);
+  const [packSelectedMaterialQty, setPackSelectedMaterialQty] = useState<number>(1);
 
   // Đóng gói theo nguyên liệu
   const [ingredientPackagingBatches, setIngredientPackagingBatches] = useState<IngredientPackagingBatch[]>([]);
@@ -436,7 +439,34 @@ const Inventory: React.FC = () => {
     setPackVariantId(undefined);
     setPackQuantity(undefined);
     setPackPreview(null);
+    setPackMaterialLines([]);
+    setPackSelectedMaterial(undefined);
+    setPackSelectedMaterialQty(1);
     setShowPackModal(true);
+  };
+
+  const addPackMaterialLine = () => {
+    if (!packSelectedMaterial) {
+      message.error("Vui lòng chọn vật tư");
+      return;
+    }
+    const mat = materials.find(m => m.id === packSelectedMaterial);
+    if (!mat) return;
+    const existing = packMaterialLines.find(l => l.packaging_material_id === packSelectedMaterial);
+    if (existing) {
+      setPackMaterialLines(packMaterialLines.map(l =>
+        l.packaging_material_id === packSelectedMaterial ? { ...l, quantity: l.quantity + packSelectedMaterialQty } : l
+      ));
+    } else {
+      setPackMaterialLines([...packMaterialLines, {
+        packaging_material_id: mat.id,
+        name: mat.name,
+        unit_symbol: mat.unit_symbol,
+        quantity: packSelectedMaterialQty,
+      }]);
+    }
+    setPackSelectedMaterial(undefined);
+    setPackSelectedMaterialQty(1);
   };
 
   const handleCreatePackagingBatch = async () => {
@@ -450,12 +480,22 @@ const Inventory: React.FC = () => {
     }
     try {
       setPackSubmitting(true);
-      await packagingBatchAPI.create({ product_variant_id: packVariantId, quantity: packQuantity });
+      await packagingBatchAPI.create({
+        product_variant_id: packVariantId,
+        quantity: packQuantity,
+        packaging_materials: packMaterialLines.map(l => ({ packaging_material_id: l.packaging_material_id, quantity: l.quantity })),
+      });
       message.success("Đóng gói thành công!");
       setShowPackModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi đóng gói sản phẩm");
+      const backendMessage = err?.response?.data?.error;
+      const insufficient = err?.response?.data?.insufficient;
+      if (insufficient?.length) {
+        message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name})`);
+      } else {
+        message.error(backendMessage || "Lỗi khi đóng gói sản phẩm");
+      }
     } finally {
       setPackSubmitting(false);
     }
@@ -1255,6 +1295,56 @@ const Inventory: React.FC = () => {
               />
             </div>
           )}
+
+          <div style={{ border: '1px solid #d9d9d9', padding: 16, borderRadius: 6, marginBottom: 16 }}>
+            <h4 style={{ marginTop: 0 }}>Vật tư đi kèm</h4>
+            {packMaterialLines.map((line, index) => (
+              <div key={index} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <span style={{ flex: 1 }}>{line.name}</span>
+                <InputNumber
+                  min={0.01}
+                  value={line.quantity}
+                  onChange={(v) => {
+                    const newLines = [...packMaterialLines];
+                    newLines[index].quantity = v || 1;
+                    setPackMaterialLines(newLines);
+                  }}
+                  style={{ width: 100 }}
+                />
+                <span>{line.unit_symbol}</span>
+                <Button
+                  type="link"
+                  danger
+                  onClick={() => setPackMaterialLines(packMaterialLines.filter((_, i) => i !== index))}
+                >
+                  Xóa
+                </Button>
+              </div>
+            ))}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+              <Select
+                placeholder="Chọn vật tư"
+                style={{ flex: 1, minWidth: 160 }}
+                value={packSelectedMaterial}
+                showSearch
+                optionFilterProp="children"
+                onChange={(v) => setPackSelectedMaterial(v)}
+              >
+                {materials.map((m) => (
+                  <Select.Option key={m.id} value={m.id}>
+                    {m.name} (còn {m.stock_quantity} {m.unit_symbol})
+                  </Select.Option>
+                ))}
+              </Select>
+              <InputNumber
+                min={0.01}
+                value={packSelectedMaterialQty}
+                onChange={(v) => setPackSelectedMaterialQty(v || 1)}
+                style={{ width: 100 }}
+              />
+              <Button onClick={addPackMaterialLine}>Thêm</Button>
+            </div>
+          </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, paddingTop: 8, borderTop: '1px solid #f3f4f6' }}>
             <Button onClick={() => setShowPackModal(false)}>Hủy</Button>

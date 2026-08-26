@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getConversionFactor, consumeRecipeIngredients, consumeProductPackagingMaterials } = require('../utils/inventoryAllocation');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 const EXPORT_TYPES = ['manual', 'order', 'damage', 'expired', 'adjust', 'production', 'other'];
 const EXPORT_REASONS = ['normal', 'expired', 'damaged', 'lost', 'adjust', 'other'];
@@ -32,14 +33,23 @@ const nextExportCode = async (client, shop_id) => {
 exports.getAllExports = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['e.shop_id = $1'];
+    const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`e.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT e.*, u.name AS created_by_name, o.order_code
        FROM inventory_exports e
        LEFT JOIN users u ON u.id = e.created_by
        LEFT JOIN orders o ON o.id = e.order_id
-       WHERE e.shop_id = $1
+       WHERE ${filters.join(' AND ')}
        ORDER BY e.created_at DESC`,
-      [shop_id]
+      values
     );
     res.json(await attachItems(result.rows));
   } catch (error) {
@@ -51,13 +61,22 @@ exports.getExportById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['e.id = $1', 'e.shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`e.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT e.*, u.name AS created_by_name, o.order_code
        FROM inventory_exports e
        LEFT JOIN users u ON u.id = e.created_by
        LEFT JOIN orders o ON o.id = e.order_id
-       WHERE e.id = $1 AND e.shop_id = $2`,
-      [id, shop_id]
+       WHERE ${filters.join(' AND ')}`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy phiếu xuất kho' });
@@ -122,11 +141,15 @@ const createOrderExport = async (req, res, client) => {
     throw Object.assign(new Error('Đơn hàng đã bị hủy, không thể xuất kho'), { status: 400 });
   }
 
+  // Belongs to the same branch as the order it's exporting for, not whatever branch the
+  // admin currently has selected - an export must stay attributed to the order's own branch.
+  const branch_id = order.branch_id;
+
   const export_code = await nextExportCode(client, shop_id);
   const exportResult = await client.query(
-    `INSERT INTO inventory_exports (export_code, shop_id, order_id, export_type, reason, note, created_by)
-     VALUES ($1,$2,$3,'order',$4,$5,$6) RETURNING *`,
-    [export_code, shop_id, order_id, reason || null, note || null, created_by]
+    `INSERT INTO inventory_exports (export_code, shop_id, order_id, export_type, reason, note, created_by, branch_id)
+     VALUES ($1,$2,$3,'order',$4,$5,$6,$7) RETURNING *`,
+    [export_code, shop_id, order_id, reason || null, note || null, created_by, branch_id]
   );
   const exportRow = exportResult.rows[0];
 
@@ -159,6 +182,7 @@ const createOrderExport = async (req, res, client) => {
       product_variant_id: orderItem.product_variant_id,
       quantity: qty,
       shop_id,
+      branch_id,
       order_id,
       order_code: order.order_code,
       export_id: exportRow.id,
@@ -187,11 +211,13 @@ const createManualExport = async (req, res, client) => {
     throw Object.assign(new Error('Phiếu xuất phải có ít nhất một dòng nguyên liệu hoặc vật tư'), { status: 400 });
   }
 
+  const branch_id = await resolveBranchForWrite(req, client);
+
   const export_code = await nextExportCode(client, shop_id);
   const exportResult = await client.query(
-    `INSERT INTO inventory_exports (export_code, shop_id, export_type, reason, note, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-    [export_code, shop_id, export_type, reason || null, note || null, created_by]
+    `INSERT INTO inventory_exports (export_code, shop_id, export_type, reason, note, created_by, branch_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [export_code, shop_id, export_type, reason || null, note || null, created_by, branch_id]
   );
   const exportRow = exportResult.rows[0];
 
@@ -264,9 +290,9 @@ const createManualExport = async (req, res, client) => {
     const logNote = lineNote || note || `Xuất kho - phiếu ${export_code}`;
     if (isIngredient) {
       await client.query(
-        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, export_id)
-         VALUES ($1, 'export', $2, $3, $4, $5)`,
-        [idValue, baseQuantity, logNote, shop_id, exportRow.id]
+        `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, export_id, branch_id)
+         VALUES ($1, 'export', $2, $3, $4, $5, $6)`,
+        [idValue, baseQuantity, logNote, shop_id, exportRow.id, branch_id]
       );
     } else {
       await client.query(
@@ -312,7 +338,14 @@ exports.deleteExport = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     await client.query('BEGIN');
-    const exportCheck = await client.query('SELECT * FROM inventory_exports WHERE id = $1 AND shop_id = $2', [id, shop_id]);
+    const branch_id = await getEffectiveBranchId(req);
+    const exportFilters = ['id = $1', 'shop_id = $2'];
+    const exportValues = [id, shop_id];
+    if (branch_id) {
+      exportValues.push(branch_id);
+      exportFilters.push(`branch_id = $${exportValues.length}`);
+    }
+    const exportCheck = await client.query(`SELECT * FROM inventory_exports WHERE ${exportFilters.join(' AND ')}`, exportValues);
     if (exportCheck.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Không tìm thấy phiếu xuất kho' });

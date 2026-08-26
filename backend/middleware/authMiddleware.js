@@ -17,13 +17,14 @@ exports.verifyToken = (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, JWT_SECRET);
-    
+
     // Extract user info and shop_id from token
     req.user = {
       id: decoded.id,
       email: decoded.email,
       role: decoded.role,
       shop_id: decoded.shop_id,
+      branch_id: decoded.branch_id || null,
       api_key: decoded.api_key
     };
 
@@ -58,6 +59,7 @@ exports.verifyAdminToken = (req, res, next) => {
       email: decoded.email,
       role: decoded.role,
       shop_id: decoded.shop_id,
+      branch_id: decoded.branch_id || null,
       api_key: decoded.api_key
     };
 
@@ -112,6 +114,7 @@ exports.verifyTokenOrApiKey = async (req, res, next) => {
           email: decoded.email,
           role: decoded.role,
           shop_id: decoded.shop_id,
+          branch_id: decoded.branch_id || null,
           api_key: decoded.api_key
         };
         return next();

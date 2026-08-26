@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 // avg_price is the weighted-average PURCHASE price across the ingredient's full
 // inventory_imports history (not just currently-held stock) - recomputed from scratch
@@ -22,14 +23,23 @@ const recalculateIngredientAvgPrice = async (client, ingredientId) => {
 exports.getAllInventoryImports = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['ii.shop_id = $1'];
+    const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`ii.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT ii.*, i.name AS ingredient_name, u.symbol AS unit_symbol
        FROM inventory_imports ii
        LEFT JOIN ingredients i ON ii.ingredient_id = i.id
        LEFT JOIN units u ON ii.unit_id = u.id
-       WHERE ii.shop_id = $1
+       WHERE ${filters.join(' AND ')}
        ORDER BY ii.id`,
-      [shop_id]
+      values
     );
     res.json(result.rows);
   } catch (error) {
@@ -41,13 +51,22 @@ exports.getInventoryImportById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['ii.id = $1', 'ii.shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`ii.branch_id = $${values.length}`);
+    }
+
     const result = await db.query(
       `SELECT ii.*, i.name AS ingredient_name, u.symbol AS unit_symbol
        FROM inventory_imports ii
        LEFT JOIN ingredients i ON ii.ingredient_id = i.id
        LEFT JOIN units u ON ii.unit_id = u.id
-       WHERE ii.id = $1 AND ii.shop_id = $2`,
-      [id, shop_id]
+       WHERE ${filters.join(' AND ')}`,
+      values
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy phiếu nhập kho' });
@@ -65,6 +84,8 @@ exports.createInventoryImport = async (req, res, next) => {
     const shop_id = req.user.shop_id;
 
     await client.query('BEGIN');
+
+    const branch_id = await resolveBranchForWrite(req, client);
 
     // Verify ingredient belongs to this shop, and lock it against concurrent imports
     const ingredientCheck = await client.query(
@@ -85,9 +106,9 @@ exports.createInventoryImport = async (req, res, next) => {
     const baseQuantity = Number(quantity) * factor;
 
     const result = await client.query(
-      `INSERT INTO inventory_imports (ingredient_id, quantity, unit_id, import_price, shop_id)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [ingredient_id, quantity, unit_id, import_price, shop_id]
+      `INSERT INTO inventory_imports (ingredient_id, quantity, unit_id, import_price, shop_id, branch_id)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [ingredient_id, quantity, unit_id, import_price, shop_id, branch_id]
     );
 
     await client.query(
@@ -98,9 +119,9 @@ exports.createInventoryImport = async (req, res, next) => {
     await recalculateIngredientAvgPrice(client, ingredient_id);
 
     await client.query(
-      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, 'import', $2, 'Nhập kho', $3)`,
-      [ingredient_id, baseQuantity, shop_id]
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, branch_id)
+       VALUES ($1, 'import', $2, 'Nhập kho', $3, $4)`,
+      [ingredient_id, baseQuantity, shop_id, branch_id]
     );
 
     await client.query('COMMIT');
@@ -122,9 +143,16 @@ exports.updateInventoryImport = async (req, res, next) => {
 
     await client.query('BEGIN');
 
+    const branch_id = await getEffectiveBranchId(req);
+    const importFilters = ['id = $1', 'shop_id = $2'];
+    const importValues = [id, shop_id];
+    if (branch_id) {
+      importValues.push(branch_id);
+      importFilters.push(`branch_id = $${importValues.length}`);
+    }
     const importResult = await client.query(
-      'SELECT * FROM inventory_imports WHERE id = $1 AND shop_id = $2 FOR UPDATE',
-      [id, shop_id]
+      `SELECT * FROM inventory_imports WHERE ${importFilters.join(' AND ')} FOR UPDATE`,
+      importValues
     );
     if (importResult.rows.length === 0) {
       await client.query('ROLLBACK');
@@ -177,9 +205,16 @@ exports.deleteInventoryImport = async (req, res, next) => {
 
     await client.query('BEGIN');
 
+    const branch_id = await getEffectiveBranchId(req);
+    const importFilters = ['id = $1', 'shop_id = $2'];
+    const importValues = [id, shop_id];
+    if (branch_id) {
+      importValues.push(branch_id);
+      importFilters.push(`branch_id = $${importValues.length}`);
+    }
     const importResult = await client.query(
-      'SELECT * FROM inventory_imports WHERE id = $1 AND shop_id = $2 FOR UPDATE',
-      [id, shop_id]
+      `SELECT * FROM inventory_imports WHERE ${importFilters.join(' AND ')} FOR UPDATE`,
+      importValues
     );
     if (importResult.rows.length === 0) {
       await client.query('ROLLBACK');
@@ -212,9 +247,9 @@ exports.deleteInventoryImport = async (req, res, next) => {
     await recalculateIngredientAvgPrice(client, importRow.ingredient_id);
 
     await client.query(
-      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id)
-       VALUES ($1, 'adjust', $2, $3, $4)`,
-      [importRow.ingredient_id, baseQuantity, `Xóa phiếu nhập kho #${id}`, shop_id]
+      `INSERT INTO inventory_logs (ingredient_id, change_type, quantity, note, shop_id, branch_id)
+       VALUES ($1, 'adjust', $2, $3, $4, $5)`,
+      [importRow.ingredient_id, baseQuantity, `Xóa phiếu nhập kho #${id}`, shop_id, importRow.branch_id]
     );
 
     await client.query('COMMIT');

@@ -1,8 +1,17 @@
 const db = require('../config/db');
+const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllIngredients = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['i.shop_id = $1'];
+    const values = [shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`i.branch_id = $${values.length}`);
+    }
 
     const query = `SELECT i.*, u.name AS unit_name, u.symbol AS unit_symbol,
                    COALESCE(
@@ -13,10 +22,10 @@ exports.getAllIngredients = async (req, res, next) => {
                    ) AS avg_price
                    FROM ingredients i
                    LEFT JOIN units u ON i.unit_id = u.id
-                   WHERE i.shop_id = $1
+                   WHERE ${filters.join(' AND ')}
                    ORDER BY i.id`;
 
-    const result = await db.query(query, [shop_id]);
+    const result = await db.query(query, values);
     res.json(result.rows);
   } catch (error) {
     next(error);
@@ -27,13 +36,21 @@ exports.getIngredientById = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
+
+    const filters = ['i.id = $1', 'i.shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`i.branch_id = $${values.length}`);
+    }
 
     const query = `SELECT i.*, u.name AS unit_name, u.symbol AS unit_symbol
                    FROM ingredients i
                    LEFT JOIN units u ON i.unit_id = u.id
-                   WHERE i.id = $1 AND i.shop_id = $2`;
+                   WHERE ${filters.join(' AND ')}`;
 
-    const result = await db.query(query, [id, shop_id]);
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nguyên liệu' });
     }
@@ -47,14 +64,15 @@ exports.createIngredient = async (req, res, next) => {
   try {
     const { name, unit_id, stock_quantity, avg_price, warning_threshold, note } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await resolveBranchForWrite(req);
 
     if (!name) {
       return res.status(400).json({ error: 'Tên là bắt buộc' });
     }
 
     const result = await db.query(
-      'INSERT INTO ingredients (name, unit_id, stock_quantity, shop_id, avg_price, warning_threshold, note) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
-      [name, unit_id, stock_quantity || 0, shop_id, avg_price || 0, warning_threshold || 0, note || '']
+      'INSERT INTO ingredients (name, unit_id, stock_quantity, shop_id, avg_price, warning_threshold, note, branch_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *',
+      [name, unit_id, stock_quantity || 0, shop_id, avg_price || 0, warning_threshold || 0, note || '', branch_id]
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
@@ -67,9 +85,17 @@ exports.updateIngredient = async (req, res, next) => {
     const { id } = req.params;
     const { name, unit_id, stock_quantity, avg_price, warning_threshold, note } = req.body;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
 
-    const query = 'UPDATE ingredients SET name = $1, unit_id = $2, stock_quantity = $3, avg_price = $4, warning_threshold = $5, note = $6 WHERE id = $7 AND shop_id = $8 RETURNING *';
-    const result = await db.query(query, [name, unit_id, stock_quantity || 0, avg_price || 0, warning_threshold || 0, note || '', id, shop_id]);
+    const filters = ['id = $7', 'shop_id = $8'];
+    const values = [name, unit_id, stock_quantity || 0, avg_price || 0, warning_threshold || 0, note || '', id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
+    const query = `UPDATE ingredients SET name = $1, unit_id = $2, stock_quantity = $3, avg_price = $4, warning_threshold = $5, note = $6 WHERE ${filters.join(' AND ')} RETURNING *`;
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nguyên liệu' });
     }
@@ -83,9 +109,17 @@ exports.deleteIngredient = async (req, res, next) => {
   try {
     const { id } = req.params;
     const shop_id = req.user.shop_id;
+    const branch_id = await getEffectiveBranchId(req);
 
-    const query = 'DELETE FROM ingredients WHERE id = $1 AND shop_id = $2 RETURNING id';
-    const result = await db.query(query, [id, shop_id]);
+    const filters = ['id = $1', 'shop_id = $2'];
+    const values = [id, shop_id];
+    if (branch_id) {
+      values.push(branch_id);
+      filters.push(`branch_id = $${values.length}`);
+    }
+
+    const query = `DELETE FROM ingredients WHERE ${filters.join(' AND ')} RETURNING id`;
+    const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nguyên liệu' });
     }

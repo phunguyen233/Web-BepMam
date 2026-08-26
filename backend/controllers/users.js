@@ -2,6 +2,7 @@ const db = require('../config/db');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { generateApiKey } = require('../utils/apiKeyGenerator');
+const { getDefaultBranchId } = require('../utils/branchScope');
 const { OAuth2Client } = require('google-auth-library');
 const crypto = require('crypto');
 require('dotenv').config();
@@ -31,6 +32,7 @@ const buildJwtToken = (user) => {
       email: user.email,
       role: user.role,
       shop_id: user.shop_id,
+      branch_id: user.branch_id || null,
     },
     JWT_SECRET,
     { expiresIn: '7d' }
@@ -56,10 +58,11 @@ const createCustomerAccount = async ({ email, name, shopId }) => {
   );
   const nextNumber = codeResult.rows[0].next_number;
   const customer_code = 'KH' + nextNumber.toString();
+  const branchId = await getDefaultBranchId(shopId);
 
   await db.query(
-    'INSERT INTO customers (user_id, name, phone, address, total_spent, shop_id, customer_code) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-    [user.id, userName, null, null, 0, shopId, customer_code]
+    'INSERT INTO customers (user_id, name, phone, address, total_spent, shop_id, customer_code, branch_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [user.id, userName, null, null, 0, shopId, customer_code, branchId]
   );
 
   return user;
@@ -232,10 +235,11 @@ exports.register = async (req, res, next) => {
     const codeResult = await db.query(codeQuery, [resolvedShopId]);
     const nextNumber = codeResult.rows[0].next_number;
     const customer_code = 'KH' + nextNumber.toString();
+    const branchId = await getDefaultBranchId(resolvedShopId);
 
     await db.query(
-      'INSERT INTO customers (user_id, name, phone, address, total_spent, shop_id, customer_code) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [user.id, userName, phone || null, address || null, 0, resolvedShopId, customer_code]
+      'INSERT INTO customers (user_id, name, phone, address, total_spent, shop_id, customer_code, branch_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [user.id, userName, phone || null, address || null, 0, resolvedShopId, customer_code, branchId]
     );
 
     res.status(201).json({
@@ -310,11 +314,12 @@ exports.login = async (req, res, next) => {
 
     // Tạo JWT token
     const token = jwt.sign(
-      { 
-        id: user.id, 
-        email: user.email, 
-        role: user.role, 
-        shop_id: user.shop_id
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        shop_id: user.shop_id,
+        branch_id: user.branch_id || null,
       },
       JWT_SECRET,
       { expiresIn: '7d' }
@@ -328,6 +333,7 @@ exports.login = async (req, res, next) => {
         email: user.email,
         role: user.role,
         shop_id: user.shop_id,
+        branch_id: user.branch_id || null,
         created_at: user.created_at
       },
       token
@@ -501,7 +507,10 @@ exports.getStaffs = async (req, res, next) => {
       return res.status(400).json({ error: 'Cần có mã cửa hàng' });
     }
     const result = await db.query(
-      'SELECT id, name, email, role, shop_id, created_at FROM users WHERE role = $1 AND shop_id = $2 ORDER BY created_at DESC',
+      `SELECT u.id, u.name, u.email, u.role, u.shop_id, u.branch_id, b.name AS branch_name, u.created_at
+       FROM users u
+       LEFT JOIN branches b ON b.id = u.branch_id
+       WHERE u.role = $1 AND u.shop_id = $2 ORDER BY u.created_at DESC`,
       ['staff', shopId]
     );
     res.json(result.rows);
@@ -534,7 +543,7 @@ exports.getUserById = async (req, res, next) => {
 
 exports.createStaff = async (req, res, next) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password, branch_id } = req.body;
     const tokenShopId = req.user?.shop_id;
 
     if (!tokenShopId) {
@@ -543,6 +552,9 @@ exports.createStaff = async (req, res, next) => {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Tên, email và mật khẩu là bắt buộc' });
     }
+    if (!branch_id) {
+      return res.status(400).json({ error: 'Vui lòng chọn chi nhánh cho nhân viên' });
+    }
 
     if (!validateEmail(email)) {
       return res.status(400).json({ error: 'Định dạng email không hợp lệ' });
@@ -550,6 +562,11 @@ exports.createStaff = async (req, res, next) => {
 
     if (password.length < 6) {
       return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự' });
+    }
+
+    const branchCheck = await db.query('SELECT id FROM branches WHERE id = $1 AND shop_id = $2', [branch_id, tokenShopId]);
+    if (branchCheck.rows.length === 0) {
+      return res.status(400).json({ error: 'Chi nhánh không tồn tại hoặc không thuộc cửa hàng của bạn' });
     }
 
     const existingUser = await db.query('SELECT id FROM users WHERE email = $1', [email]);
@@ -561,8 +578,8 @@ exports.createStaff = async (req, res, next) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const result = await db.query(
-      'INSERT INTO users (name, email, password, role, shop_id) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, email, role, shop_id, created_at',
-      [name, email, hashedPassword, 'staff', tokenShopId]
+      'INSERT INTO users (name, email, password, role, shop_id, branch_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, email, role, shop_id, branch_id, created_at',
+      [name, email, hashedPassword, 'staff', tokenShopId, branch_id]
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
@@ -573,7 +590,7 @@ exports.createStaff = async (req, res, next) => {
 exports.updateStaff = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { name, email, role } = req.body;
+    const { name, email, role, branch_id } = req.body;
     const tokenShopId = req.user?.shop_id;
 
     // Lấy thông tin user cần update
@@ -602,9 +619,22 @@ exports.updateStaff = async (req, res, next) => {
       return res.status(400).json({ error: 'Vai trò không hợp lệ. Chỉ cho phép nhân viên hoặc khách hàng' });
     }
 
+    let finalBranchId = targetUser.branch_id;
+    if (branch_id !== undefined) {
+      if (branch_id === null) {
+        finalBranchId = null;
+      } else {
+        const branchCheck = await db.query('SELECT id FROM branches WHERE id = $1 AND shop_id = $2', [branch_id, tokenShopId]);
+        if (branchCheck.rows.length === 0) {
+          return res.status(400).json({ error: 'Chi nhánh không tồn tại hoặc không thuộc cửa hàng của bạn' });
+        }
+        finalBranchId = branch_id;
+      }
+    }
+
     const result = await db.query(
-      'UPDATE users SET name = $1, email = $2, role = $3 WHERE id = $4 RETURNING id, name, email, role, shop_id, created_at',
-      [name || targetUser.name, email || targetUser.email, finalRole, id]
+      'UPDATE users SET name = $1, email = $2, role = $3, branch_id = $4 WHERE id = $5 RETURNING id, name, email, role, shop_id, branch_id, created_at',
+      [name || targetUser.name, email || targetUser.email, finalRole, finalBranchId, id]
     );
 
     res.json(result.rows[0]);
