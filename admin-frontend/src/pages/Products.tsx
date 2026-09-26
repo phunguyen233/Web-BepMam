@@ -1,20 +1,32 @@
-import { useEffect, useState, Key } from "react";
-import { Table, Button, Modal, Form, Input, Select, Upload, Switch, message, InputNumber } from "antd";
-import { UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined, MinusOutlined, AppstoreOutlined, ShoppingOutlined, InboxOutlined, SearchOutlined, TagsOutlined } from "@ant-design/icons";
-import { productAPI } from "../api/productAPI";
+import { useCallback, useEffect, useState, Key } from "react";
+import { Table, Button, Modal, Form, Input, Select, Upload, Switch, message, InputNumber, Tooltip } from "antd";
+import { UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined, MinusOutlined, AppstoreOutlined, ShoppingOutlined, InboxOutlined, SearchOutlined, TagsOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { productAPI, ProductPage } from "../api/productAPI";
 import { productVariantAPI } from "../api/productVariantAPI";
 import { categoryAPI, Category } from "../api/categoryAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
 import { Product, ProductVariant } from "../types/Product";
+import { useAuth } from "../contexts/AuthContext";
+import useCurrentUser from "../hooks/useCurrentUser";
+import { describeApiError } from "../api/axiosClient";
 
 const { Option } = Select;
 
 export default function Products() {
+  // Nhân viên không xem giá vốn (đặt cạnh giá bán là ra ngay biên lợi nhuận).
+  // Server đã cắt trường cost_price khỏi phản hồi; ẩn ở đây để không hiện cột trống.
+  const { isStaff } = useCurrentUser();
+
   // Product states
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [filterCategory] = useState<string | number>("all");
+  // Từ khoá đã "hãm" lại - gọi API theo từng phím gõ là hàng chục lượt truy vấn vô ích.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [totalCount, setTotalCount] = useState(0);
+  const [summary, setSummary] = useState<ProductPage['summary'] | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [showProductForm, setShowProductForm] = useState(false);
   const [editingProductId, setEditingProductId] = useState<number | null>(null);
@@ -45,18 +57,27 @@ export default function Products() {
   const [variantForm] = Form.useForm();
 
   // Lấy danh sách sản phẩm
-  const fetchProducts = async () => {
+  // Chỉ tải về đúng trang đang xem, đã lọc sẵn ở server - thay cho việc kéo toàn
+  // bộ danh mục sản phẩm (kèm mọi biến thể) về rồi lọc bằng JavaScript.
+  const fetchProducts = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await productAPI.getAll();
-      setProducts(data);
+      const result = await productAPI.getPage({
+        page,
+        limit: pageSize,
+        search: debouncedSearch || undefined,
+        active: filterStatus === 'all' ? undefined : filterStatus === 'active',
+      });
+      setProducts(result.data);
+      setTotalCount(result.total);
+      setSummary(result.summary);
     } catch (error: any) {
       console.error("Lỗi khi lấy sản phẩm:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách sản phẩm, vui lòng thử tải lại trang.");
+      message.error(describeApiError(error, "Lỗi khi lấy danh sách sản phẩm, vui lòng thử tải lại trang.").message, 6);
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, pageSize, debouncedSearch, filterStatus]);
 
   // Lấy danh sách phân loại
   const fetchCategories = async () => {
@@ -66,7 +87,7 @@ export default function Products() {
       setCategories(data);
     } catch (error: any) {
       console.error("Lỗi khi lấy phân loại:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách phân loại, vui lòng thử tải lại trang.");
+      message.error(describeApiError(error, "Lỗi khi lấy danh sách phân loại, vui lòng thử tải lại trang.").message, 6);
     } finally {
       setCategoriesLoading(false);
     }
@@ -78,15 +99,34 @@ export default function Products() {
       setUnits(data || []);
     } catch (error: any) {
       console.error("Lỗi khi lấy đơn vị:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách đơn vị, vui lòng thử tải lại trang.");
+      message.error(describeApiError(error, "Lỗi khi lấy danh sách đơn vị, vui lòng thử tải lại trang.").message, 6);
     }
   };
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Đổi bộ lọc thì quay về trang 1, nếu không người dùng đang ở trang 5 rồi lọc
+  // lại sẽ thấy bảng trống dù kết quả có dữ liệu.
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, filterStatus, branchVersion]);
+
   useEffect(() => {
     fetchProducts();
+  }, [fetchProducts, branchVersion]);
+
+  useEffect(() => {
     fetchCategories();
     fetchUnits();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   // ===== Product Functions =====
   const handleAddProductClick = () => {
@@ -137,14 +177,14 @@ export default function Products() {
               fetchProducts();
             } catch (toggleError: any) {
               console.error("Lỗi khi ẩn sản phẩm:", toggleError);
-              message.error(toggleError?.response?.data?.error || toggleError?.response?.data?.message || "Lỗi khi ẩn sản phẩm, vui lòng thử lại.");
+              message.error(describeApiError(toggleError, "Lỗi khi ẩn sản phẩm, vui lòng thử lại.").message, 6);
             }
           },
         });
         return;
       }
 
-      message.error(backendMessage || "Lỗi khi xóa sản phẩm!");
+      message.error(backendMessage || describeApiError(error, "Lỗi khi xóa sản phẩm!").message, 6);
     }
   };
 
@@ -191,7 +231,7 @@ export default function Products() {
       fetchProducts();
     } catch (error: any) {
       console.error("Lỗi khi lưu sản phẩm:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lưu sản phẩm, vui lòng thử lại.");
+      message.error(describeApiError(error, "Lỗi khi lưu sản phẩm, vui lòng thử lại.").message, 6);
     } finally {
       setUploading(false);
     }
@@ -219,7 +259,7 @@ export default function Products() {
       fetchProducts();
     } catch (error: any) {
       console.error("Lỗi khi đổi trạng thái biến thể:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi đổi trạng thái biến thể, vui lòng thử lại.");
+      message.error(describeApiError(error, "Lỗi khi đổi trạng thái biến thể, vui lòng thử lại.").message, 6);
     }
   };
 
@@ -245,14 +285,14 @@ export default function Products() {
               fetchProducts();
             } catch (toggleError: any) {
               console.error("Lỗi khi ẩn biến thể:", toggleError);
-              message.error(toggleError?.response?.data?.error || toggleError?.response?.data?.message || "Lỗi khi ẩn biến thể, vui lòng thử lại.");
+              message.error(describeApiError(toggleError, "Lỗi khi ẩn biến thể, vui lòng thử lại.").message, 6);
             }
           },
         });
         return;
       }
 
-      message.error(backendMessage || "Lỗi khi xóa biến thể!");
+      message.error(backendMessage || describeApiError(error, "Lỗi khi xóa biến thể!").message, 6);
     }
   };
 
@@ -282,7 +322,7 @@ export default function Products() {
       fetchProducts();
     } catch (error: any) {
       console.error("Lỗi khi lưu biến thể:", error);
-      message.error(error?.response?.data?.error || "Lỗi khi lưu biến thể!");
+      message.error(describeApiError(error, "Lỗi khi lưu biến thể!").message, 6);
     } finally {
       setVariantSubmitting(false);
     }
@@ -317,20 +357,8 @@ export default function Products() {
     return min === max ? formatPrice(min) : `${formatPrice(min)} - ${formatPrice(max)}`;
   };
 
-  // Lọc sản phẩm dựa trên tìm kiếm và các bộ lọc
-  const filteredProducts = products.filter((p) => {
-    const matchSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        p.id?.toString().includes(searchTerm) ||
-                        p.product_code?.toLowerCase().includes(searchTerm.toLowerCase());
-
-    const matchCategory = filterCategory === "all" || p.category_id === filterCategory;
-
-    let matchStatus = true;
-    if (filterStatus === "active") matchStatus = p.is_active === true;
-    if (filterStatus === "hidden") matchStatus = p.is_active === false;
-
-    return matchSearch && matchCategory && matchStatus;
-  });
+  // Server đã lọc sẵn theo từ khoá và trạng thái hiển thị.
+  const filteredProducts = products;
 
   const columns = [
     {
@@ -441,8 +469,13 @@ export default function Products() {
     },
   ];
 
-  const activeCount = products.filter(p => p.is_active !== false).length;
-  const hiddenCount = products.length - activeCount;
+  // Bộ đếm lấy từ server nên tính trên TOÀN BỘ danh mục, không phải chỉ trang
+  // đang xem - và cố ý bỏ qua bộ lọc trạng thái để chọn tab "Đang ẩn" vẫn thấy
+  // được số "Đang bán".
+  const activeCount = summary?.active ?? 0;
+  // Số sản phẩm đang TẮT hiển thị trên thực đơn (is_active = false).
+  // Không liên quan tới tồn kho - tồn kho nằm ở cấp nguyên liệu, xem trang Nguyên liệu.
+  const hiddenCount = summary?.hidden ?? 0;
   const totalVariants = products.reduce((sum, p) => sum + (p.variants?.length || 0), 0);
 
   return (
@@ -497,7 +530,7 @@ export default function Products() {
       </div>
 
       {/* Stats Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 24, marginBottom: 32 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 24, marginBottom: 32 }}>
         {/* Card 1 */}
         <div style={{ backgroundColor: '#fff', padding: '16px 20px', borderRadius: 16, display: 'flex', alignItems: 'center', gap: 16, border: '1px solid #f3f4f6', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)' }}>
            <div style={{ width: 40, height: 40, borderRadius: '50%', backgroundColor: '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -526,7 +559,12 @@ export default function Products() {
               <InboxOutlined style={{ fontSize: 18, color: '#ef4444' }} />
            </div>
            <div>
-              <div style={{ color: '#6b7280', fontSize: 13, fontWeight: 500, letterSpacing: '0.02em', textTransform: 'uppercase' }}>Hết hàng</div>
+              <div style={{ color: '#6b7280', fontSize: 13, fontWeight: 500, letterSpacing: '0.02em', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: 4 }}>
+                Đang ẩn
+                <Tooltip title="Sản phẩm đã tắt hiển thị nên khách không thấy trên web bán hàng. Đây KHÔNG phải số món hết nguyên liệu — tồn kho xem ở trang Nguyên liệu.">
+                  <QuestionCircleOutlined style={{ color: '#cbd5e1', fontSize: 12 }} />
+                </Tooltip>
+              </div>
               <div style={{ color: '#111', fontSize: 24, fontWeight: 600, lineHeight: 1.1, marginTop: 4 }}>{hiddenCount}</div>
            </div>
         </div>
@@ -547,7 +585,7 @@ export default function Products() {
       <div style={{ display: 'flex', gap: 32, borderBottom: '1px solid #f3f4f6', marginBottom: 24 }}>
          <div onClick={() => setFilterStatus('all')} style={{ cursor: 'pointer', paddingBottom: 12, borderBottom: filterStatus === 'all' ? '2px solid #16a34a' : '2px solid transparent', color: filterStatus === 'all' ? '#16a34a' : '#6b7280', fontWeight: filterStatus === 'all' ? 600 : 500, fontSize: 14 }}>Tất cả ({products.length})</div>
          <div onClick={() => setFilterStatus('active')} style={{ cursor: 'pointer', paddingBottom: 12, borderBottom: filterStatus === 'active' ? '2px solid #16a34a' : '2px solid transparent', color: filterStatus === 'active' ? '#16a34a' : '#6b7280', fontWeight: filterStatus === 'active' ? 600 : 500, fontSize: 14 }}>Đang bán ({activeCount})</div>
-         <div onClick={() => setFilterStatus('hidden')} style={{ cursor: 'pointer', paddingBottom: 12, borderBottom: filterStatus === 'hidden' ? '2px solid #16a34a' : '2px solid transparent', color: filterStatus === 'hidden' ? '#16a34a' : '#6b7280', fontWeight: filterStatus === 'hidden' ? 600 : 500, fontSize: 14 }}>Hết hàng ({hiddenCount})</div>
+         <div onClick={() => setFilterStatus('hidden')} style={{ cursor: 'pointer', paddingBottom: 12, borderBottom: filterStatus === 'hidden' ? '2px solid #16a34a' : '2px solid transparent', color: filterStatus === 'hidden' ? '#16a34a' : '#6b7280', fontWeight: filterStatus === 'hidden' ? 600 : 500, fontSize: 14 }}>Đang ẩn ({hiddenCount})</div>
       </div>
 
       <Table
@@ -559,12 +597,22 @@ export default function Products() {
            type: 'checkbox',
         }}
         pagination={{
-           pageSize: 10,
+           current: page,
+           pageSize,
+           total: totalCount,
            showSizeChanger: true,
+           pageSizeOptions: [20, 50, 100],
            showTotal: (total, range) => `Hiển thị ${range[0]} - ${range[1]} trong ${total} sản phẩm`,
            className: "mt-8",
-           position: ['bottomRight']
+           position: ['bottomRight'],
+           onChange: (nextPage, nextSize) => {
+             setPage(nextPage);
+             if (nextSize !== pageSize) setPageSize(nextSize);
+           },
         }}
+        locale={{ emptyText: debouncedSearch || filterStatus !== 'all'
+          ? 'Không có sản phẩm nào khớp bộ lọc. Thử xoá từ khoá tìm kiếm hoặc chọn lại tab.'
+          : 'Chưa có sản phẩm nào. Bấm "Thêm sản phẩm" để bắt đầu.' }}
         className="custom-product-table"
         expandable={{
           expandedRowKeys,
@@ -605,12 +653,12 @@ export default function Products() {
                       key: 'price',
                       render: (v: number) => formatPrice(v),
                     },
-                    {
+                    ...(!isStaff ? [{
                       title: 'Giá vốn',
                       dataIndex: 'cost_price',
                       key: 'cost_price',
                       render: (v: number) => formatPrice(v || 0),
-                    },
+                    }] : []),
                     {
                       title: 'Trạng thái',
                       dataIndex: 'is_active',
@@ -654,7 +702,9 @@ export default function Products() {
                       ),
                     },
                   ]}
-                />
+                
+                  scroll={{ x: 'max-content' }}
+                  />
                 <Button
                   type="dashed"
                   size="small"
@@ -822,13 +872,15 @@ export default function Products() {
                    <Input type="number" style={{ height: 36, borderRadius: 6, borderColor: '#e5e7eb' }} suffix={<span style={{color: '#6b7280'}}>đ</span>} />
                  </Form.Item>
 
-                 <Form.Item
-                   style={{ flex: 1 }}
-                   label={<span>Giá vốn</span>}
-                   name="cost_price"
-                 >
-                   <Input type="number" style={{ height: 36, borderRadius: 6, borderColor: '#e5e7eb' }} suffix={<span style={{color: '#6b7280'}}>đ</span>} />
-                 </Form.Item>
+                 {!isStaff && (
+                   <Form.Item
+                     style={{ flex: 1 }}
+                     label={<span>Giá vốn</span>}
+                     name="cost_price"
+                   >
+                     <Input type="number" style={{ height: 36, borderRadius: 6, borderColor: '#e5e7eb' }} suffix={<span style={{color: '#6b7280'}}>đ</span>} />
+                   </Form.Item>
+                 )}
               </div>
 
               <Form.Item

@@ -11,8 +11,14 @@ router.post('/login/google', usersController.googleLoginWithIdToken);
 router.post('/login/google/code', usersController.googleLoginWithCode);
 
 // Protected routes (cần xác thực token)
-router.get('/current-shop', verifyToken, usersController.getCurrentShopApiKey);
-router.put('/current-shop/regenerate-key', verifyToken, usersController.regenerateApiKey);
+//
+// API key là "chìa khóa" của web bán hàng ngoài: đổi nó là storefront đang chạy
+// mất kết nối ngay lập tức. Nên cả việc ĐỌC lẫn việc TẠO LẠI đều chỉ dành cho
+// chủ cửa hàng. Trước đây hai route này dùng verifyToken, nghĩa là bất kỳ tài
+// khoản nào có shop_id (nhân viên, cả khách hàng) cũng gọi thẳng API được -
+// giao diện có giấu menu API Key với nhân viên, nhưng endpoint vẫn để ngỏ.
+router.get('/current-shop', verifyAdminToken, usersController.getCurrentShopApiKey);
+router.put('/current-shop/regenerate-key', verifyAdminToken, usersController.regenerateApiKey);
 router.get('/staff', verifyAdminToken, usersController.getStaffs);
 router.post('/', verifyAdminToken, usersController.createStaff);
 router.get('/', verifyAdminToken, usersController.getAllUsers);

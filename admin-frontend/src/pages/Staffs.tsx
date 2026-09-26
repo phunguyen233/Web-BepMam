@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Card, Table, Modal, Form, Input, Select, Space, message, Popconfirm, Typography, Tag } from 'antd';
-import { PlusOutlined, DeleteOutlined, UserAddOutlined, EditOutlined } from '@ant-design/icons';
+import { Button, Card, Table, Modal, Form, Input, Select, Space, message, Popconfirm, Typography, Tag, Tooltip } from 'antd';
+import { PlusOutlined, DeleteOutlined, UserAddOutlined, EditOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
 import { staffAPI } from '../api/staffAPI';
 import { branchAPI, Branch } from '../api/branchAPI';
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
 
 const { Title } = Typography;
 
@@ -30,7 +32,7 @@ const Staffs: React.FC = () => {
       setStaffs(Array.isArray(data) ? data : []);
     } catch (error: any) {
       console.error(error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || 'Không tải được danh sách nhân viên, vui lòng thử tải lại trang.');
+      message.error(describeApiError(error, 'Không tải được danh sách nhân viên, vui lòng thử tải lại trang.').message, 6);
     } finally {
       setLoading(false);
     }
@@ -42,14 +44,19 @@ const Staffs: React.FC = () => {
       setBranches(data);
     } catch (error: any) {
       console.error(error);
-      message.error(error?.response?.data?.error || 'Không tải được danh sách chi nhánh');
+      message.error(describeApiError(error, 'Không tải được danh sách chi nhánh').message, 6);
     }
   };
+
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
 
   useEffect(() => {
     fetchStaffs();
     fetchBranches();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const handleCreateStaff = async (values: any) => {
     try {
@@ -67,7 +74,7 @@ const Staffs: React.FC = () => {
       fetchStaffs();
     } catch (error: any) {
       console.error(error);
-      message.error(error?.response?.data?.error || 'Tạo nhân viên thất bại');
+      message.error(describeApiError(error, 'Tạo nhân viên thất bại').message, 6);
     } finally {
       setSubmitting(false);
     }
@@ -81,7 +88,7 @@ const Staffs: React.FC = () => {
       fetchStaffs();
     } catch (error: any) {
       console.error(error);
-      message.error(error?.response?.data?.error || 'Xóa tài khoản thất bại');
+      message.error(describeApiError(error, 'Xóa tài khoản thất bại').message, 6);
     } finally {
       setLoading(false);
     }
@@ -104,7 +111,7 @@ const Staffs: React.FC = () => {
       fetchStaffs();
     } catch (error: any) {
       console.error(error);
-      message.error(error?.response?.data?.error || 'Cập nhật thất bại');
+      message.error(describeApiError(error, 'Cập nhật thất bại').message, 6);
     } finally {
       setEditSubmitting(false);
     }
@@ -134,7 +141,18 @@ const Staffs: React.FC = () => {
       title: 'Chi nhánh',
       dataIndex: 'branch_name',
       key: 'branch_name',
-      render: (name: string) => name || <span style={{ color: '#9ca3af' }}>Chưa gán</span>,
+      render: (name: string, record: any) => {
+        if (name) return name;
+        // Với tài khoản KHÁCH HÀNG thì chưa gán chi nhánh là bình thường.
+        // Với NHÂN VIÊN thì không: hệ thống buộc phải rơi về chi nhánh mặc định,
+        // nên họ có thể đang thao tác nhầm chi nhánh mà không ai biết.
+        if (record.role !== 'staff') return <span style={{ color: '#9ca3af' }}>—</span>;
+        return (
+          <Tooltip title="Nhân viên chưa được gán chi nhánh sẽ làm việc trên chi nhánh mặc định. Hãy bấm Sửa để gán đúng chi nhánh của họ.">
+            <Tag color="warning" bordered={false} icon={<ExclamationCircleOutlined />}>Chưa gán</Tag>
+          </Tooltip>
+        );
+      },
     },
     {
       title: 'Ngày tạo',
@@ -178,7 +196,9 @@ const Staffs: React.FC = () => {
           loading={loading}
           locale={{ emptyText: 'Chưa có nhân viên nào' }}
           pagination={{ pageSize: 8 }}
-        />
+        
+          scroll={{ x: 'max-content' }}
+          />
       </Card>
 
       <Modal
@@ -266,8 +286,18 @@ const Staffs: React.FC = () => {
               <Select.Option value="customer">Khách hàng</Select.Option>
             </Select>
           </Form.Item>
-          <Form.Item label="Chi nhánh" name="branch_id">
-            <Select placeholder="Chọn chi nhánh" allowClear>
+          {/* Không cho phép xoá trắng chi nhánh của nhân viên: để trống thì họ
+              rơi về chi nhánh mặc định, dễ thao tác nhầm ở cửa hàng nhiều chi nhánh. */}
+          <Form.Item
+            label="Chi nhánh"
+            name="branch_id"
+            rules={[({ getFieldValue }) => ({
+              required: getFieldValue('role') === 'staff',
+              message: 'Nhân viên bắt buộc phải thuộc một chi nhánh',
+            })]}
+            extra="Nhân viên chỉ thấy và thao tác được dữ liệu của chi nhánh này"
+          >
+            <Select placeholder="Chọn chi nhánh">
               {branches.map((b) => (
                 <Select.Option key={b.id} value={b.id}>{b.name}</Select.Option>
               ))}

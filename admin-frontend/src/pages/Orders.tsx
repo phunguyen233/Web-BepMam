@@ -1,20 +1,31 @@
-import React, { useEffect, useState } from "react";
-import { Table, Button, Modal, Form, Input, Select, Space, message, DatePicker, InputNumber, Tag, Card, Dropdown, Radio } from "antd";
-import { EyeOutlined, EditOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, CarOutlined } from "@ant-design/icons";
+import React, { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Table, Button, Modal, Form, Input, Select, Space, message, DatePicker, InputNumber, Tag, Card, Dropdown, Radio, Tooltip } from "antd";
+import { EyeOutlined, EditOutlined, PlusOutlined, ReloadOutlined, UserOutlined, PhoneOutlined, EnvironmentOutlined, MoreOutlined, ShoppingCartOutlined, ClockCircleOutlined, CheckCircleOutlined, CloseCircleOutlined, CarOutlined, ExclamationCircleOutlined, QuestionCircleOutlined, DollarOutlined } from "@ant-design/icons";
 import dayjs, { Dayjs } from 'dayjs';
-import { orderAPI, Order, OrderStatus } from "../api/orderAPI";
+import { orderAPI, Order, OrderStatus, OrderPage } from "../api/orderAPI";
+import { describeApiError } from "../api/axiosClient";
 import { productAPI } from "../api/productAPI";
-import { productVariantAPI } from "../api/productVariantAPI";
+import { productVariantAPI, VariantStockStatus } from "../api/productVariantAPI";
 import { customerAPI } from "../api/customerAPI";
-import { packagingBatchAPI } from "../api/packagingBatchAPI";
 import { promotionAPI } from "../api/promotionAPI";
 import { packagingMaterialAPI, PackagingMaterial } from "../api/packagingMaterialAPI";
-import { PackagingBatch } from "../types/Packaging";
+import { useAuth } from "../contexts/AuthContext";
+import useCurrentUser from "../hooks/useCurrentUser";
+
+// Màu và nền cho 4 mức tình trạng nguyên liệu của một món.
+// Dùng chung cho cả ô chọn lẫn bảng chi tiết để người dùng đọc một lần là quen.
+const STOCK_STYLE: Record<string, { color: string; bg: string; border: string }> = {
+    ok:        { color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
+    low:       { color: '#f97316', bg: '#fff7ed', border: '#fed7aa' },
+    out:       { color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+    no_recipe: { color: '#7c3aed', bg: '#faf5ff', border: '#e9d5ff' },
+};
 
 // Mirrors backend STATUS_TRANSITIONS in controllers/orders.js - keep in sync.
 const STATUS_TRANSITIONS: Record<string, { key: OrderStatus; label: string }[]> = {
     pending: [
-        { key: 'shipping', label: 'Xác nhận xử lý (trừ kho)' },
+        { key: 'shipping', label: 'Xác nhận xử lý (trừ kho)' },  // mở hộp thoại giải thích rõ trước khi trừ
         { key: 'cancelled', label: 'Hủy đơn' },
     ],
     shipping: [
@@ -26,9 +37,20 @@ const STATUS_TRANSITIONS: Record<string, { key: OrderStatus; label: string }[]> 
 };
 
 const Orders = () => {
+    const navigate = useNavigate();
+    // Nhân viên không xem giá vốn / lợi nhuận. Server đã cắt các trường này khỏi
+    // phản hồi (utils/redactForRole.js); ẩn ở đây để giao diện không hiện những
+    // dòng trống vô nghĩa.
+    const { isStaff } = useCurrentUser();
     const [orders, setOrders] = useState<Order[]>([]);
     const [loading, setLoading] = useState(false);
     const [query, setQuery] = useState("");
+    // Từ khoá đã "hãm" lại - gọi API theo từng phím gõ là hàng chục lượt truy vấn vô ích.
+    const [debouncedQuery, setDebouncedQuery] = useState("");
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(20);
+    const [totalCount, setTotalCount] = useState(0);
+    const [summary, setSummary] = useState<OrderPage['summary'] | null>(null);
     const [selectedStatus, setSelectedStatus] = useState<'all' | OrderStatus>('all');
     const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
     const [detail, setDetail] = useState<Order | null>(null);
@@ -47,8 +69,7 @@ const Orders = () => {
     const [orderItems, setOrderItems] = useState<Array<{ ma_san_pham: number; ten_san_pham?: string; ma_bien_the: number; ten_bien_the?: string; so_luong: number; don_gia: number }>>([]);
     const [selectedProduct, setSelectedProduct] = useState<number | undefined>(undefined);
     const [selectedVariant, setSelectedVariant] = useState<number | undefined>(undefined);
-    const [packagingBatches, setPackagingBatches] = useState<PackagingBatch[]>([]);
-    const [stockSufficiency, setStockSufficiency] = useState<Record<number, boolean>>({});
+    const [stockSufficiency, setStockSufficiency] = useState<Record<number, VariantStockStatus>>({});
     const [shippingFee, setShippingFee] = useState<number>(0);
     const [promotionCodeInput, setPromotionCodeInput] = useState("");
     const [appliedPromotion, setAppliedPromotion] = useState<{ code: string; discount_amount: number } | null>(null);
@@ -75,23 +96,56 @@ const Orders = () => {
         cancelled: "Đã hủy",
     };
 
-    const fetchOrders = async () => {
+    // Chỉ tải về đúng trang đang xem, đã lọc sẵn ở server.
+    //
+    // Bản cũ gọi orderAPI.getAll() kéo TOÀN BỘ đơn hàng về rồi lọc bằng
+    // JavaScript. Với vài nghìn đơn thì mỗi lần mở trang là vài megabyte dữ liệu
+    // và trình duyệt phải lọc lại từ đầu sau mỗi thao tác.
+    const fetchOrders = useCallback(async () => {
         try {
             setLoading(true);
-            const data = await orderAPI.getAll();
-            setOrders(data);
+            const result = await orderAPI.getPage({
+                page,
+                limit: pageSize,
+                status: selectedStatus,
+                from: dateRange?.[0]?.format('YYYY-MM-DD'),
+                to: dateRange?.[1]?.format('YYYY-MM-DD'),
+                q: debouncedQuery || undefined,
+            });
+            setOrders(result.data);
+            setTotalCount(result.total);
+            setSummary(result.summary);
         } catch (err: any) {
             console.error(err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách đơn hàng, vui lòng thử tải lại trang.");
+            message.error(describeApiError(err, "Không lấy được danh sách đơn hàng.").message, 6);
         } finally {
             setLoading(false);
         }
-    };
+    }, [page, pageSize, selectedStatus, dateRange, debouncedQuery]);
+
+    // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+    // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+    const { branchVersion } = useAuth();
+
+    useEffect(() => {
+        const timer = setTimeout(() => setDebouncedQuery(query.trim()), 400);
+        return () => clearTimeout(timer);
+    }, [query]);
+
+    // Đổi bộ lọc thì phải quay về trang 1, nếu không người dùng đang ở trang 5
+    // rồi lọc lại sẽ thấy bảng trống dù kết quả có dữ liệu.
+    useEffect(() => {
+        setPage(1);
+    }, [selectedStatus, dateRange, debouncedQuery, branchVersion]);
 
     useEffect(() => {
         fetchOrders();
+    }, [fetchOrders, branchVersion]);
+
+    useEffect(() => {
         fetchCustomers();
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [branchVersion]);
 
     const fetchCustomers = async () => {
         try {
@@ -99,7 +153,7 @@ const Orders = () => {
             setCustomers(data);
         } catch (err: any) {
             console.error('Lỗi khi lấy khách hàng', err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách khách hàng, vui lòng thử lại.");
+            message.error(describeApiError(err, "Lỗi khi lấy danh sách khách hàng, vui lòng thử lại.").message, 6);
         }
     };
 
@@ -109,17 +163,7 @@ const Orders = () => {
             setProducts(data);
         } catch (err: any) {
             console.error('Lỗi khi lấy sản phẩm', err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách sản phẩm, vui lòng thử lại.");
-        }
-    };
-
-    const fetchPackagingBatches = async () => {
-        try {
-            const data = await packagingBatchAPI.getAll();
-            setPackagingBatches(data || []);
-        } catch (err: any) {
-            console.error('Lỗi khi lấy túi đóng gói', err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách túi đóng gói, vui lòng thử lại.");
+            message.error(describeApiError(err, "Lỗi khi lấy danh sách sản phẩm, vui lòng thử lại.").message, 6);
         }
     };
 
@@ -129,7 +173,7 @@ const Orders = () => {
             setStockSufficiency(data || {});
         } catch (err: any) {
             console.error('Lỗi khi kiểm tra tồn kho nguyên liệu', err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi kiểm tra tồn kho nguyên liệu, vui lòng thử lại.");
+            message.error(describeApiError(err, "Lỗi khi kiểm tra tồn kho nguyên liệu, vui lòng thử lại.").message, 6);
         }
     };
 
@@ -137,14 +181,84 @@ const Orders = () => {
         await Promise.all([fetchOrders(), fetchCustomers(), fetchProducts()]);
     };
 
-    const handleSearch = async () => {
-        try {
-            const res = await orderAPI.search(query);
-            setOrders(res);
-        } catch (err: any) {
-            console.error(err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tìm kiếm đơn hàng, vui lòng thử lại.");
-        }
+
+    // Tìm kiếm giờ là một tham số của truy vấn phân trang, nên nút "Tìm" chỉ cần
+    // bỏ qua độ trễ gõ phím. Bản cũ gọi một API riêng rồi GHI ĐÈ danh sách, khiến
+    // bộ lọc trạng thái/ngày âm thầm mất tác dụng và không có cách nào xoá tìm
+    // kiếm ngoài việc tải lại trang.
+    const handleSearch = () => {
+        setDebouncedQuery(query.trim());
+        setPage(1);
+    };
+
+    // Thiếu nguyên liệu là lỗi HAY GẶP NHẤT khi xác nhận đơn, và người dùng
+    // luôn phải làm đúng một việc tiếp theo: đi nhập kho. Hiện thành hộp thoại
+    // liệt kê đủ những thứ còn thiếu kèm nút đi thẳng tới trang nhập kho, thay
+    // vì một dòng thông báo trôi mất sau 3 giây và chỉ nêu được món đầu tiên.
+    const showInsufficientStock = (backendMessage: string | undefined, insufficient: any[]) => {
+        Modal.warning({
+            title: 'Không đủ nguyên liệu để xử lý đơn này',
+            icon: <ExclamationCircleOutlined style={{ color: '#f97316' }} />,
+            width: 520,
+            content: (
+                <div style={{ fontSize: 14, lineHeight: 1.7 }}>
+                    {backendMessage && <div style={{ marginBottom: 10 }}>{backendMessage}</div>}
+                    <div style={{ background: '#fff7ed', borderRadius: 8, padding: '10px 12px' }}>
+                        {insufficient.map((item: any, index: number) => (
+                            <div key={index} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '3px 0' }}>
+                                <strong>{item.ingredient_name}</strong>
+                                <span style={{ color: '#9a3412', whiteSpace: 'nowrap' }}>
+                                    còn {item.stock_quantity} · cần {item.needed_quantity}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                    <div style={{ marginTop: 12, color: '#475569' }}>
+                        Hãy nhập thêm những nguyên liệu trên rồi quay lại xác nhận đơn. Tồn kho chưa bị
+                        trừ, đơn vẫn đang ở trạng thái chờ xác nhận.
+                    </div>
+                </div>
+            ),
+            okText: 'Đã hiểu',
+            okCancel: true,
+            cancelText: 'Đi nhập kho',
+            onCancel: () => navigate('/inventory'),
+        });
+    };
+
+    // Hủy đơn là thao tác một chiều: STATUS_TRANSITIONS không có đường nào đi ra
+    // khỏi 'cancelled'. Trước đây chọn "Hủy đơn" trong menu là gọi thẳng API, nên
+    // một cú bấm nhầm trong lúc bận là mất đơn của khách, không khôi phục được.
+    // Mọi thao tác XÓA trong hệ thống đều đã hỏi lại - việc này cũng phải vậy.
+    const confirmCancelOrder = (order: Order) => {
+        const stockWasDeducted = order.status === 'shipping';
+        Modal.confirm({
+            title: `Hủy đơn ${order.order_code || `#${order.id}`}?`,
+            icon: <ExclamationCircleOutlined style={{ color: '#ef4444' }} />,
+            width: 480,
+            content: (
+                <div style={{ fontSize: 14, lineHeight: 1.7 }}>
+                    <div>
+                        Khách hàng: <strong>{order.customer_name || 'Khách vãng lai'}</strong>
+                        {' · '}
+                        Tổng tiền: <strong>{(Number(order.total_price) || 0).toLocaleString('vi-VN')}₫</strong>
+                    </div>
+                    <div style={{ marginTop: 12, padding: '10px 12px', background: '#fef2f2', borderRadius: 8, color: '#991b1b' }}>
+                        Đơn đã hủy <strong>không thể mở lại</strong>. Nếu khách muốn đặt tiếp, phải tạo đơn mới.
+                    </div>
+                    <div style={{ marginTop: 10, color: '#475569' }}>
+                        {stockWasDeducted
+                            ? 'Đơn này đã trừ kho, nên nguyên liệu và vật tư sẽ được hoàn lại kho tự động.'
+                            : 'Đơn này chưa trừ kho, nên tồn kho không thay đổi.'}
+                        {order.promotion_code ? ` Mã khuyến mại ${order.promotion_code} sẽ được trả lại lượt dùng.` : ''}
+                    </div>
+                </div>
+            ),
+            okText: 'Hủy đơn này',
+            okButtonProps: { danger: true },
+            cancelText: 'Quay lại',
+            onOk: () => handleUpdateStatus(order.id!, 'cancelled'),
+        });
     };
 
     const handleUpdateStatus = async (orderId: number, trang_thai: OrderStatus) => {
@@ -160,9 +274,9 @@ const Orders = () => {
             const backendMessage = err?.response?.data?.error || err?.response?.data?.message;
             const insufficient = err?.response?.data?.insufficient;
             if (insufficient?.length) {
-                message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name})`);
+                showInsufficientStock(backendMessage, insufficient);
             } else {
-                message.error(backendMessage || "Cập nhật thất bại");
+                message.error(backendMessage || describeApiError(err, "Cập nhật thất bại").message, 6);
             }
         }
     };
@@ -173,7 +287,7 @@ const Orders = () => {
             setPackagingMaterials(data);
         } catch (err: any) {
             console.error('Lỗi khi lấy vật tư', err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách vật tư, vui lòng thử lại.");
+            message.error(describeApiError(err, "Lỗi khi lấy danh sách vật tư, vui lòng thử lại.").message, 6);
         }
         setProcessingOrder(order);
         setProcessMaterialLines([]);
@@ -209,10 +323,38 @@ const Orders = () => {
         if (!processingOrder?.id) return;
         try {
             setProcessSubmitting(true);
-            await orderAPI.updateStatus(processingOrder.id, 'shipping', {
+            const res = await orderAPI.updateStatus(processingOrder.id, 'shipping', {
                 packaging_materials: processMaterialLines.map(l => ({ packaging_material_id: l.packaging_material_id, quantity: l.quantity })),
             });
-            message.success("Đã xác nhận xử lý đơn hàng và trừ kho");
+            // Đơn vẫn xử lý xong, nhưng nếu có món chưa khai báo công thức thì
+            // kho KHÔNG bị trừ cho món đó và giá vốn ghi 0 - phải nói rõ, nếu
+            // không chủ quán sẽ tin vào một con số lợi nhuận cao hơn thực tế.
+            const missing = res?.warning_missing_recipe;
+            if (missing?.length) {
+                Modal.warning({
+                    title: 'Đã trừ kho, nhưng có món chưa tính được giá vốn',
+                    icon: <ExclamationCircleOutlined style={{ color: '#f97316' }} />,
+                    width: 520,
+                    content: (
+                        <div style={{ fontSize: 14, lineHeight: 1.7 }}>
+                            <div>Những món sau <strong>chưa khai báo công thức</strong>:</div>
+                            <div style={{ margin: '10px 0', padding: '10px 12px', background: '#fff7ed', borderRadius: 8 }}>
+                                {missing.map((m: any, i: number) => (
+                                    <div key={i}>• {m.name} × {m.quantity}</div>
+                                ))}
+                            </div>
+                            <div style={{ color: '#475569' }}>
+                                Với các món này hệ thống <strong>không trừ được nguyên liệu</strong> và ghi
+                                giá vốn bằng 0, nên lợi nhuận của đơn sẽ cao hơn thực tế. Hãy nhờ chủ quán
+                                khai báo công thức để những đơn sau tính đúng.
+                            </div>
+                        </div>
+                    ),
+                    okText: 'Đã hiểu',
+                });
+            } else {
+                message.success("Đã xác nhận xử lý đơn hàng và trừ kho");
+            }
             const orderId = processingOrder.id;
             setProcessingOrder(null);
             fetchOrders();
@@ -224,9 +366,9 @@ const Orders = () => {
             const backendMessage = err?.response?.data?.error || err?.response?.data?.message;
             const insufficient = err?.response?.data?.insufficient;
             if (insufficient?.length) {
-                message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name})`);
+                showInsufficientStock(backendMessage, insufficient);
             } else {
-                message.error(backendMessage || "Lỗi khi xác nhận xử lý đơn hàng");
+                message.error(backendMessage || describeApiError(err, "Lỗi khi xác nhận xử lý đơn hàng").message, 6);
             }
         } finally {
             setProcessSubmitting(false);
@@ -235,7 +377,14 @@ const Orders = () => {
 
     const openCompleteModal = (order: Order) => {
         setCompletingOrder(order);
-        setCompleteActualShippingFee(order.actual_shipping_fee ?? null);
+        // Mặc định lấy đúng phí ship đã thu của khách.
+        //
+        // Để trống thì hệ thống coi phí ship thực trả bằng 0 và lợi nhuận đơn bị
+        // thổi lên đúng bằng số tiền trả cho shipper. Điền sẵn một con số hợp lý
+        // để người dùng chỉ phải sửa khi thực tế khác, thay vì phải nhớ nhập.
+        setCompleteActualShippingFee(
+            order.actual_shipping_fee ?? (order.shipping_fee ? Number(order.shipping_fee) : 0)
+        );
     };
 
     const handleConfirmComplete = async () => {
@@ -255,7 +404,7 @@ const Orders = () => {
             }
         } catch (err: any) {
             const backendMessage = err?.response?.data?.error || err?.response?.data?.message;
-            message.error(backendMessage || "Lỗi khi hoàn thành đơn hàng");
+            message.error(backendMessage || describeApiError(err, "Lỗi khi hoàn thành đơn hàng").message, 6);
         } finally {
             setCompleteSubmitting(false);
         }
@@ -448,6 +597,8 @@ const Orders = () => {
                   openProcessModal(record);
                 } else if (key === 'completed') {
                   openCompleteModal(record);
+                } else if (key === 'cancelled') {
+                  confirmCancelOrder(record);
                 } else {
                   handleUpdateStatus(record.id!, key as OrderStatus);
                 }
@@ -478,7 +629,7 @@ const Orders = () => {
     };
 
     const openAddModal = async () => {
-        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches(), fetchStockSufficiency()]);
+        await Promise.all([fetchCustomers(), fetchProducts(), fetchStockSufficiency()]);
         resetAddOrderForm();
         setEditingOrderId(null);
         setShowAddModal(true);
@@ -488,7 +639,7 @@ const Orders = () => {
     // status is 'pending' (mirrors the backend guard in updateOrder), since once "Xác nhận xử lý"
     // deducts stock, the order's items are frozen against what was actually taken from inventory.
     const openEditModal = async (order: Order) => {
-        await Promise.all([fetchCustomers(), fetchProducts(), fetchPackagingBatches(), fetchStockSufficiency()]);
+        await Promise.all([fetchCustomers(), fetchProducts(), fetchStockSufficiency()]);
         setEditingOrderId(order.id || null);
         setCustomerMode(order.customer_id ? 'existing' : 'walkin');
         setSelectedCustomer(order.customer_id || undefined);
@@ -533,7 +684,7 @@ const Orders = () => {
             message.success(`Áp dụng mã thành công, giảm ${result.discount_amount.toLocaleString("vi-VN")}₫`);
         } catch (err: any) {
             setAppliedPromotion(null);
-            message.error(err?.response?.data?.error || "Mã khuyến mại không hợp lệ");
+            message.error(describeApiError(err, "Mã khuyến mại không hợp lệ").message, 6);
         } finally {
             setPromotionChecking(false);
         }
@@ -640,7 +791,7 @@ const Orders = () => {
             setDetail(data);
         } catch (err: any) {
             console.error(err);
-            message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy chi tiết đơn hàng, vui lòng thử lại.");
+            message.error(describeApiError(err, "Lỗi khi lấy chi tiết đơn hàng, vui lòng thử lại.").message, 6);
         }
     };
 
@@ -648,38 +799,47 @@ const Orders = () => {
     const isTodayFilterActive = !!dateRange && !!dateRange[0] && !!dateRange[1]
         && dateRange[0].isSame(dayjs(), 'day') && dateRange[1].isSame(dayjs(), 'day');
 
-    // client-side filter based on selectedStatus and dateRange (filters by delivery_time -
-    // "thời gian nhận" - not created_at, since staff care about when the order is due, not
-    // when it was placed; orders with no delivery_time set are excluded once a range is chosen)
-    const displayedOrders = orders.filter(o => {
-        if (selectedStatus !== 'all' && o.status !== selectedStatus) return false;
-        if (dateRange && dateRange[0] && dateRange[1]) {
-            if (!o.delivery_time) return false;
-            const deliveryTime = dayjs(o.delivery_time);
-            if (deliveryTime.isBefore(dateRange[0].startOf('day')) || deliveryTime.isAfter(dateRange[1].endOf('day'))) {
-                return false;
-            }
-        }
-        return true;
-    });
-    const totalOrders = orders.length;
+    // Server đã lọc sẵn theo trạng thái, khoảng ngày (theo thời gian NHẬN HÀNG)
+    // và từ khoá, nên đây đúng là những dòng cần hiển thị.
+    const displayedOrders = orders;
+    // Các thẻ thống kê đếm trên ĐÚNG tập đơn đang hiển thị trong bảng.
+    //
+    // Bản cũ đếm trên `orders` (toàn bộ) trong khi bảng hiển thị `displayedOrders`
+    // (đã lọc), nên bấm "Đơn hàng hôm nay" thì bảng còn 3 dòng mà thẻ vẫn ghi
+    // "Tổng đơn hàng: 847" - người dùng không biết nên tin con số nào.
+    //
+    // Ngoại lệ có chủ ý: bộ đếm theo trạng thái vẫn tính trên tập đã lọc theo
+    // NGÀY nhưng bỏ qua bộ lọc trạng thái, nếu không thì chọn "Chờ xác nhận" sẽ
+    // làm 4 thẻ kia về 0 và mất luôn cái nhìn tổng quan.
+    // Số liệu tổng do server tính trên TOÀN BỘ đơn khớp bộ lọc, không phải chỉ
+    // 20 dòng của trang hiện tại - và cố ý bỏ qua bộ lọc trạng thái để chọn
+    // "Chờ xác nhận" vẫn thấy được bức tranh chung của cả 4 trạng thái.
+    const countByStatus = (status: OrderStatus) => {
+        if (!summary) return 0;
+        return status === 'cancelled' ? summary.cancelled : (summary as any)[status] ?? 0;
+    };
 
-    const pendingOrders = orders.filter(order => order.status === "pending").length;
-    const shippingOrders = orders.filter(order => order.status === "shipping").length;
-    const completedOrders = orders.filter(order => order.status === "completed").length;
-    const cancelledOrders = orders.filter(order => order.status === "cancelled").length;
+    // Doanh thu của đơn đã hoàn thành trong phạm vi đang xem - con số chủ quán
+    // hỏi đầu tiên mỗi khi mở trang đơn hàng, trước đây không hiện ở đâu cả.
+    const scopedRevenue = Number(summary?.revenue ?? 0);
+
+    const scopeHint = dateRange && dateRange[0] && dateRange[1]
+        ? `trong khoảng ngày đang chọn (theo thời gian nhận hàng)`
+        : `trên toàn bộ đơn hàng`;
 
     const statCards = [
-        { label: "Tổng đơn hàng", value: totalOrders, icon: <ShoppingCartOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" },
-        { label: "Chờ xác nhận", value: pendingOrders, icon: <ClockCircleOutlined style={{ fontSize: 20, color: "#f97316" }} />, bg: "#fff7ed" },
-        { label: "Đang giao", value: shippingOrders, icon: <CarOutlined style={{ fontSize: 20, color: "#1677ff" }} />, bg: "#e6f4ff" },
-        { label: "Hoàn thành", value: completedOrders, icon: <CheckCircleOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" },
-        { label: "Đã hủy", value: cancelledOrders, icon: <CloseCircleOutlined style={{ fontSize: 20, color: "#ef4444" }} />, bg: "#fef2f2" },
+        { label: "Tổng đơn hàng", value: String(summary?.total ?? 0), hint: `Số đơn ${scopeHint}.`, icon: <ShoppingCartOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" },
+        { label: "Chờ xác nhận", value: String(countByStatus('pending')), hint: "Đơn chưa trừ kho. Đây là việc cần làm tiếp theo.", icon: <ClockCircleOutlined style={{ fontSize: 20, color: "#f97316" }} />, bg: "#fff7ed" },
+        { label: "Đang giao", value: String(countByStatus('shipping')), hint: "Đã trừ kho và đang trên đường giao.", icon: <CarOutlined style={{ fontSize: 20, color: "#1677ff" }} />, bg: "#e6f4ff" },
+        { label: "Hoàn thành", value: String(countByStatus('completed')), hint: "Đã giao xong và đã ghi nhận doanh thu.", icon: <CheckCircleOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" },
+        { label: "Đã hủy", value: String(countByStatus('cancelled')), hint: "Đơn đã hủy. Kho đã được hoàn lại nếu trước đó đơn đã bị trừ kho.", icon: <CloseCircleOutlined style={{ fontSize: 20, color: "#ef4444" }} />, bg: "#fef2f2" },
+        // Thẻ doanh thu chỉ hiện với chủ quán.
+        ...(!isStaff ? [{ label: "Doanh thu", value: `${scopedRevenue.toLocaleString('vi-VN')}₫`, hint: `Tổng tiền các đơn ĐÃ HOÀN THÀNH ${scopeHint}. Đơn chờ và đơn hủy không được tính.`, icon: <DollarOutlined style={{ fontSize: 20, color: "#16a34a" }} />, bg: "#f0fdf4" }] : []),
     ];
 
     return (
         <Card
-        bordered={false}
+        variant="borderless"
         style={{
             borderRadius: 20,
             boxShadow: "0 4px 20px rgba(0,0,0,0.06)"
@@ -762,7 +922,9 @@ const Orders = () => {
 <div
   style={{
     display: "grid",
-    gridTemplateColumns: "repeat(5, 1fr)",
+    // auto-fit thay cho "repeat(5, 1fr)" cố định: trên điện thoại 5 cột bị ép
+    // xuống còn vài chục pixel mỗi cột, chữ vỡ hết.
+    gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
     gap: 16,
     marginBottom: 32,
   }}
@@ -796,10 +958,13 @@ const Orders = () => {
         {card.icon}
       </div>
       <div>
-        <div style={{ color: "#6b7280", fontSize: 12, fontWeight: 500, textTransform: "uppercase" }}>
+        <div style={{ color: "#6b7280", fontSize: 12, fontWeight: 500, textTransform: "uppercase", display: "flex", alignItems: "center", gap: 4 }}>
           {card.label}
+          <Tooltip title={card.hint}>
+            <QuestionCircleOutlined style={{ color: "#cbd5e1", fontSize: 11, textTransform: "none" }} />
+          </Tooltip>
         </div>
-        <div style={{ color: "#111", fontSize: 22, fontWeight: 700, marginTop: 4 }}>
+        <div style={{ color: "#111", fontSize: 20, fontWeight: 700, marginTop: 4, wordBreak: "break-word" }}>
           {card.value}
         </div>
       </div>
@@ -813,10 +978,21 @@ const Orders = () => {
                 rowKey="id"
                 loading={loading}
                 pagination={{
-                    pageSize: 10,
-                    showSizeChanger: false
+                    current: page,
+                    pageSize,
+                    total: totalCount,
+                    showSizeChanger: true,
+                    pageSizeOptions: [20, 50, 100],
+                    showTotal: (total, range) => `${range[0]}–${range[1]} trên tổng ${total} đơn`,
+                    onChange: (nextPage, nextSize) => {
+                        setPage(nextPage);
+                        if (nextSize !== pageSize) setPageSize(nextSize);
+                    },
                 }}
-                bordered={false}
+                locale={{ emptyText: debouncedQuery || selectedStatus !== 'all' || dateRange
+                    ? 'Không có đơn nào khớp bộ lọc. Thử bỏ bớt điều kiện lọc hoặc nới rộng khoảng ngày.'
+                    : 'Chưa có đơn hàng nào.' }}
+                scroll={{ x: 'max-content' }}
             />
 
             {/* Order Detail Modal */}
@@ -870,7 +1046,7 @@ const Orders = () => {
                             <div
                                 style={{
                                     display: "grid",
-                                    gridTemplateColumns: "1fr 1fr 1fr 1fr",
+                                    gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
                                     gap: 20
                                 }}
                             >
@@ -913,7 +1089,7 @@ const Orders = () => {
                         <div
                             style={{
                                 display: "grid",
-                                gridTemplateColumns: "2fr 1fr",
+                                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
                                 gap: 20,
                                 marginBottom: 20
                             }}
@@ -972,19 +1148,31 @@ const Orders = () => {
                                     </b>
                                 </p>
 
-                                {(detail.status === 'shipping' || detail.status === 'completed') && (
+                                {!isStaff && (detail.status === 'shipping' || detail.status === 'completed') && (
                                     <>
                                         <p style={{ color: "#6b7280" }}>
-                                            Giá vốn nguyên liệu: <b style={{ float: "right" }}>{(detail.total_cost ?? 0).toLocaleString("vi-VN")}₫</b>
+                                            Giá vốn nguyên liệu{" "}
+                                            <Tooltip title="Tiền nguyên liệu thực tế đã trừ khỏi kho cho đơn này, được KHOÁ LẠI tại thời điểm bấm 'Xác nhận xử lý'. Giá nhập sau này thay đổi cũng không làm số này đổi theo.">
+                                                <QuestionCircleOutlined style={{ color: "#cbd5e1", fontSize: 12 }} />
+                                            </Tooltip>
+                                            : <b style={{ float: "right" }}>{(detail.total_cost ?? 0).toLocaleString("vi-VN")}₫</b>
                                         </p>
                                         <p style={{ color: "#6b7280" }}>
-                                            Chi phí vật tư: <b style={{ float: "right" }}>{(detail.total_expense ?? 0).toLocaleString("vi-VN")}₫</b>
+                                            Chi phí vật tư{" "}
+                                            <Tooltip title="Ly, hộp, túi, ống hút... mà nhân viên ghi nhận đã dùng cho đơn này. Khác với Nguyên liệu - thứ được pha chế nên món ăn/đồ uống.">
+                                                <QuestionCircleOutlined style={{ color: "#cbd5e1", fontSize: 12 }} />
+                                            </Tooltip>
+                                            : <b style={{ float: "right" }}>{(detail.total_expense ?? 0).toLocaleString("vi-VN")}₫</b>
                                         </p>
                                     </>
                                 )}
-                                {detail.status === 'completed' && (
+                                {!isStaff && detail.status === 'completed' && (
                                     <p style={{ color: "#6b7280" }}>
-                                        Lợi nhuận: <b style={{ float: "right", color: "#16a34a" }}>{(detail.profit ?? 0).toLocaleString("vi-VN")}₫</b>
+                                        Lợi nhuận{" "}
+                                        <Tooltip title="Tổng tiền đơn hàng trừ giá vốn nguyên liệu, trừ chi phí vật tư, trừ phí giao hàng thực tế.">
+                                            <QuestionCircleOutlined style={{ color: "#cbd5e1", fontSize: 12 }} />
+                                        </Tooltip>
+                                        : <b style={{ float: "right", color: (detail.profit ?? 0) >= 0 ? "#16a34a" : "#ef4444" }}>{(detail.profit ?? 0).toLocaleString("vi-VN")}₫</b>
                                     </p>
                                 )}
                             </Card>
@@ -1024,7 +1212,9 @@ const Orders = () => {
                                         ).toLocaleString("vi-VN") + "₫"
                                 }
                             ]}
-                        />
+                        
+                          scroll={{ x: 'max-content' }}
+                          />
                     </Card>
 
                     {/* Lịch sử */}
@@ -1066,13 +1256,25 @@ const Orders = () => {
                 confirmLoading={processSubmitting}
                 width={650}
             >
-                <p style={{ color: '#6b7280' }}>
-                    Xác nhận sẽ trừ kho nguyên liệu / túi đóng gói theo công thức sản phẩm. Đồng thời ghi nhận vật tư đóng gói đã dùng để tính chi phí cho đơn hàng này.
-                </p>
+                <div style={{ color: '#6b7280', lineHeight: 1.7 }}>
+                    <p style={{ marginBottom: 8 }}>
+                        Bước này sẽ <strong>trừ nguyên liệu và túi đóng gói khỏi kho</strong> theo công thức
+                        của từng món trong đơn, rồi chuyển đơn sang trạng thái <strong>Đang giao</strong>.
+                    </p>
+                    <div style={{ background: '#fff7ed', borderRadius: 8, padding: '10px 12px', color: '#9a3412' }}>
+                        Sau bước này <strong>không sửa được món trong đơn nữa</strong>, vì kho đã trừ theo
+                        đúng những gì đang có trong đơn. Nếu cần đổi món, hãy sửa đơn trước khi xác nhận.
+                    </div>
+                </div>
 
                 <Form layout="vertical">
                     <div style={{ border: '1px solid #d9d9d9', padding: 16, borderRadius: 6 }}>
-                        <h4>Vật tư đóng gói đã sử dụng</h4>
+                        <h4 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            Vật tư đóng gói đã sử dụng
+                            <Tooltip title="Ly, hộp, túi, ống hút, thìa... Khai báo ở đây để tính đúng chi phí và lợi nhuận của đơn. Bỏ trống cũng được - khi đó chi phí vật tư của đơn bằng 0.">
+                                <QuestionCircleOutlined style={{ color: '#cbd5e1', fontSize: 13 }} />
+                            </Tooltip>
+                        </h4>
                         {processMaterialLines.map((line, index) => (
                             <div key={index} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                                 <span style={{ flex: 1 }}>{line.name}</span>
@@ -1133,16 +1335,37 @@ const Orders = () => {
                 confirmLoading={completeSubmitting}
                 width={500}
             >
-                <p style={{ color: '#6b7280' }}>
-                    Nhập phí ship thực tế đã trả cho đơn vị giao hàng để tính chi phí và lợi nhuận cho đơn hàng này.
-                </p>
+                <div style={{ color: '#6b7280', lineHeight: 1.7 }}>
+                    <p style={{ marginBottom: 8 }}>
+                        Đơn sẽ chuyển sang <strong>Hoàn thành</strong> và doanh thu được ghi nhận.
+                    </p>
+                    {completingOrder && Number(completingOrder.shipping_fee || 0) > 0 && (
+                        <div style={{ marginBottom: 12, fontSize: 13 }}>
+                            Phí ship đã thu của khách:{' '}
+                            <strong>{Number(completingOrder.shipping_fee || 0).toLocaleString('vi-VN')}₫</strong>
+                        </div>
+                    )}
+                </div>
                 <Form layout="vertical">
-                    <Form.Item label="Phí ship thực tế (không bắt buộc)">
+                    <Form.Item
+                        label={
+                            <Space size={6}>
+                                Phí ship thực tế trả cho shipper
+                                <Tooltip title="Số tiền cửa hàng thực trả cho người giao hàng. Nếu để 0 trong khi thực tế có trả, lợi nhuận của đơn sẽ cao hơn thực tế đúng bằng khoản đó.">
+                                    <QuestionCircleOutlined style={{ color: '#cbd5e1' }} />
+                                </Tooltip>
+                            </Space>
+                        }
+                        extra="Đã điền sẵn bằng phí thu của khách. Sửa lại nếu thực tế khác, hoặc để 0 nếu khách tự đến lấy."
+                    >
                         <InputNumber
                             min={0}
                             value={completeActualShippingFee ?? undefined}
                             onChange={(v) => setCompleteActualShippingFee(v ?? null)}
                             style={{ width: '100%' }}
+                            addonAfter="đ"
+                            formatter={(v) => `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
+                            parser={(v) => Number(`${v}`.replace(/,/g, '')) as any}
                         />
                     </Form.Item>
                 </Form>
@@ -1287,13 +1510,21 @@ const Orders = () => {
                                 }}
                             >
                                 {products.map((product) => {
-                                    const variantIds = (product.variants || []).map((v: any) => v.id);
-                                    const knownVariantIds = variantIds.filter((id: number) => id in stockSufficiency);
-                                    const anyInsufficient = knownVariantIds.some((id: number) => !stockSufficiency[id]);
+                                    // Tổng hợp trạng thái của các biến thể: chỉ cần còn MỘT biến thể
+                                    // làm được là sản phẩm vẫn bán được, nên không dọa người dùng.
+                                    const variants = (product.variants || []) as any[];
+                                    const statuses = variants.map((v) => stockSufficiency[v.id]).filter(Boolean);
+                                    const anyMakeable = statuses.some((st) => st.status === 'ok' || st.status === 'low' || st.status === 'no_recipe');
+                                    const allOut = statuses.length > 0 && !anyMakeable;
                                     return (
                                         <Select.Option key={product.id} value={product.id} label={product.name}>
-                                            {anyInsufficient && <span style={{ color: '#d97706' }}>⚠ </span>}
-                                            {product.name}
+                                            <span style={{ opacity: allOut ? 0.55 : 1 }}>
+                                                {allOut
+                                                    ? <span style={{ color: STOCK_STYLE.out.color }}>● </span>
+                                                    : <span style={{ color: STOCK_STYLE.ok.color }}>● </span>}
+                                                {product.name}
+                                                {allOut && <span style={{ color: STOCK_STYLE.out.color, fontSize: 12 }}> — hết nguyên liệu</span>}
+                                            </span>
                                         </Select.Option>
                                     );
                                 })}
@@ -1308,12 +1539,26 @@ const Orders = () => {
                                 disabled={!selectedProduct}
                             >
                                 {(products.find(p => p.id === selectedProduct)?.variants || []).map((variant: any) => {
-                                    const sufficient = stockSufficiency[variant.id];
+                                    const st = stockSufficiency[variant.id];
+                                    const style = STOCK_STYLE[st?.status || 'ok'];
+                                    const isOut = st?.status === 'out';
                                     return (
                                         <Select.Option key={variant.id} value={variant.id} label={variant.name}>
-                                            {sufficient === false && <span style={{ color: '#d97706' }}>⚠ </span>}
-                                            {sufficient === true && <span style={{ color: '#16a34a' }}>✓ </span>}
-                                            {variant.name} - {Number(variant.price).toLocaleString("vi-VN")}₫
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, opacity: isOut ? 0.6 : 1 }}>
+                                                <span>
+                                                    <span style={{ color: style.color }}>● </span>
+                                                    {variant.name} — {Number(variant.price).toLocaleString("vi-VN")}₫
+                                                </span>
+                                                {st && (
+                                                    <span style={{ color: style.color, fontSize: 12, whiteSpace: 'nowrap' }}>
+                                                        {st.status === 'no_recipe'
+                                                            ? 'chưa có công thức'
+                                                            : st.status === 'out'
+                                                                ? 'hết nguyên liệu'
+                                                                : `còn ${st.max_quantity}`}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </Select.Option>
                                     );
                                 })}
@@ -1355,23 +1600,68 @@ const Orders = () => {
                             </Button>
                         </div>
 
+                        {/* Bảng tình trạng nguyên liệu của món đang chọn.
+                            Nói rõ làm được bao nhiêu phần, lấy từ đâu, và nếu không
+                            làm được thì THIẾU ĐÚNG NGUYÊN LIỆU NÀO - thay vì chỉ một
+                            dòng "không đủ nguyên liệu" khiến người bán phải tự đi dò. */}
                         {selectedVariant && (() => {
-                            const availableBags = packagingBatches
-                                .filter(b => b.product_variant_id === selectedVariant && b.status === 'active')
-                                .reduce((sum, b) => sum + b.remaining_quantity, 0);
-                            const sufficient = stockSufficiency[selectedVariant];
+                            const st = stockSufficiency[selectedVariant];
+                            if (!st) return null;
+                            const style = STOCK_STYLE[st.status];
+                            const fromIngredients = (st.max_quantity ?? 0) - st.packaged_available;
+
                             return (
-                                <div style={{ marginTop: 8, fontSize: 13 }}>
-                                    {availableBags > 0 ? (
-                                        <div><span style={{ color: '#16a34a' }}>📦 Còn {availableBags} túi đóng gói sẵn</span></div>
+                                <div style={{
+                                    marginTop: 12, padding: '12px 14px', borderRadius: 10,
+                                    background: style.bg, border: `1px solid ${style.border}`, fontSize: 13,
+                                }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, color: style.color }}>
+                                        <span>●</span>
+                                        {st.status === 'no_recipe' && 'Món này chưa khai báo công thức'}
+                                        {st.status === 'out' && 'Không đủ nguyên liệu để làm món này'}
+                                        {st.status === 'low' && `Chỉ còn làm được ${st.max_quantity} phần`}
+                                        {st.status === 'ok' && `Còn làm được ${st.max_quantity} phần`}
+                                    </div>
+
+                                    {st.status === 'no_recipe' ? (
+                                        <div style={{ marginTop: 6, color: '#475569' }}>
+                                            Vẫn bán được bình thường, nhưng hệ thống <strong>không trừ được nguyên liệu</strong> và
+                                            ghi giá vốn bằng 0, nên lợi nhuận của đơn sẽ cao hơn thực tế.
+                                        </div>
                                     ) : (
-                                        <div><span style={{ color: '#d97706' }}>⚠ Không có túi đóng gói sẵn, sẽ lấy nguyên liệu từ kho</span></div>
-                                    )}
-                                    {sufficient === true && (
-                                        <div><span style={{ color: '#16a34a' }}>✓ Đủ nguyên liệu trong kho cho món này</span></div>
-                                    )}
-                                    {sufficient === false && (
-                                        <div><span style={{ color: '#dc2626' }}>⚠ Không đủ nguyên liệu trong kho cho món này</span></div>
+                                        <>
+                                            {(st.packaged_available > 0 || fromIngredients > 0) && (
+                                                <div style={{ marginTop: 6, color: '#475569' }}>
+                                                    {st.packaged_available > 0 && <>📦 {st.packaged_available} túi đóng gói sẵn</>}
+                                                    {st.packaged_available > 0 && fromIngredients > 0 && ' · '}
+                                                    {fromIngredients > 0 && <>🥣 {fromIngredients} phần pha từ nguyên liệu kho</>}
+                                                </div>
+                                            )}
+
+                                            {st.shortages.length > 0 && (
+                                                <div style={{ marginTop: 10 }}>
+                                                    <div style={{ color: '#475569', marginBottom: 6 }}>Nguyên liệu đang thiếu:</div>
+                                                    {st.shortages.map((sh) => (
+                                                        <div key={sh.ingredient_id} style={{
+                                                            display: 'flex', justifyContent: 'space-between', gap: 12,
+                                                            padding: '4px 0', borderBottom: '1px dashed rgba(0,0,0,0.06)',
+                                                        }}>
+                                                            <span style={{ fontWeight: 500 }}>{sh.ingredient_name}</span>
+                                                            <span style={{ color: STOCK_STYLE.out.color, whiteSpace: 'nowrap' }}>
+                                                                {sh.needed === null
+                                                                    ? (sh.reason || 'Đơn vị không quy đổi được')
+                                                                    : <>cần {sh.needed}{sh.unit} · còn {sh.available}{sh.unit}</>}
+                                                            </span>
+                                                        </div>
+                                                    ))}
+                                                    <div style={{ marginTop: 10 }}>
+                                                        <Button size="small" onClick={() => navigate('/inventory')}>
+                                                            Đi nhập kho
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </>
                                     )}
                                 </div>
                             );

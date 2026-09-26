@@ -8,19 +8,17 @@ import { ingredientAPI, Ingredient } from "../api/ingredientAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
 import { recipeAPI } from "../api/recipeAPI";
 import { calculateIngredientCost } from "../utils/unitConversion";
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
+import { THEME } from '../theme';
+import useCurrentUser from '../hooks/useCurrentUser';
 
 const { Title, Text } = Typography;
 const { Option, OptGroup } = Select;
 const { confirm } = Modal;
 
-const THEME = {
-  primaryGreen: '#16a34a',
-  bgPage: '#f8fafc',
-  shadowSubtle: '0 4px 18px 0 rgba(0, 0, 0, 0.03)',
-  borderLight: '#e2e8f0'
-};
-
 const Recipes: React.FC = () => {
+  const { isStaff } = useCurrentUser();
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [form] = Form.useForm();
   const [totalCost, setTotalCost] = useState(0);
@@ -65,15 +63,20 @@ const Recipes: React.FC = () => {
       }
     } catch (error: any) {
       console.error("Error fetching data:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi tải dữ liệu từ máy chủ, vui lòng thử tải lại trang.");
+      message.error(describeApiError(error, "Lỗi khi tải dữ liệu từ máy chủ, vui lòng thử tải lại trang.").message, 6);
     } finally {
       setLoading(false);
     }
   };
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
   useEffect(() => {
     fetchAllData();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const handleDelete = (id: number) => {
     confirm({
@@ -89,7 +92,7 @@ const Recipes: React.FC = () => {
           message.success('Đã xóa công thức thành công!');
           fetchAllData();
         } catch (error: any) {
-          message.error(error?.response?.data?.error || error?.response?.data?.message || 'Lỗi khi xóa công thức, vui lòng thử lại.');
+          message.error(describeApiError(error, 'Lỗi khi xóa công thức, vui lòng thử lại.').message, 6);
         }
       },
     });
@@ -168,7 +171,10 @@ const Recipes: React.FC = () => {
       key: 'totalCost',
       render: (val: number) => <Text strong>{(val || 0).toLocaleString()} đ</Text>
     },
-    {
+    // Nhân viên xem công thức để biết định lượng, nhưng không sửa được (sửa công
+    // thức là đổi giá vốn của món). Ẩn hẳn cột thao tác thay vì để họ bấm vào rồi
+    // nhận lỗi 403 - nút bấm vào luôn báo lỗi còn khó chịu hơn là không có nút.
+    ...(!isStaff ? [{
       title: 'Hành động',
       key: 'action',
       render: (_: any, record: any) => (
@@ -181,7 +187,7 @@ const Recipes: React.FC = () => {
           </Button>
         </Space>
       )
-    },
+    }] : []),
   ];
 
   const handleValuesChange = (_: any, allValues: any) => {
@@ -300,6 +306,7 @@ const Recipes: React.FC = () => {
         </div>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={fetchAllData} loading={loading}>Tải lại</Button>
+          {!isStaff && (
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -316,10 +323,11 @@ const Recipes: React.FC = () => {
           >
             Thêm công thức
           </Button>
+          )}
         </Space>
       </div>
 
-      <Card bordered={false} style={{ borderRadius: '12px', boxShadow: THEME.shadowSubtle }}>
+      <Card variant="borderless" style={{ borderRadius: '12px', boxShadow: THEME.shadowSubtle }}>
         <Input
           placeholder="Tìm kiếm công thức..."
           prefix={<SearchOutlined style={{ color: '#cbd5e1' }} />}
@@ -419,7 +427,9 @@ const Recipes: React.FC = () => {
               />
             ),
           }}
-        />
+        
+          scroll={{ x: 'max-content' }}
+          />
       </Card>
 
       <Modal

@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
+const { logActivity } = require('../utils/activityLog');
 
 exports.getAllIngredients = async (req, res, next) => {
   try {
@@ -118,11 +119,22 @@ exports.deleteIngredient = async (req, res, next) => {
       filters.push(`branch_id = $${values.length}`);
     }
 
-    const query = `DELETE FROM ingredients WHERE ${filters.join(' AND ')} RETURNING id`;
+    const query = `DELETE FROM ingredients WHERE ${filters.join(' AND ')} RETURNING id, name, stock_quantity, branch_id`;
     const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy nguyên liệu' });
     }
+
+    const deleted = result.rows[0];
+    await logActivity({ req }, {
+      action: 'ingredient.delete',
+      entity_type: 'ingredient',
+      entity_id: deleted.id,
+      entity_label: deleted.name,
+      branch_id: deleted.branch_id,
+      detail: { stock_quantity: deleted.stock_quantity },
+    });
+
     res.json({ message: 'Ingredient deleted successfully' });
   } catch (error) {
     next(error);

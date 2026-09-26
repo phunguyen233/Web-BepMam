@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
+const { wantsPaging, parsePaging, withPaging, stripTotal } = require('../utils/pagination');
 
 // avg_price is the weighted-average PURCHASE price across the ingredient's full
 // inventory_imports history (not just currently-held stock) - recomputed from scratch
@@ -32,15 +33,35 @@ exports.getAllInventoryImports = async (req, res, next) => {
       filters.push(`ii.branch_id = $${values.length}`);
     }
 
-    const result = await db.query(
-      `SELECT ii.*, i.name AS ingredient_name, u.symbol AS unit_symbol
-       FROM inventory_imports ii
-       LEFT JOIN ingredients i ON ii.ingredient_id = i.id
-       LEFT JOIN units u ON ii.unit_id = u.id
-       WHERE ${filters.join(' AND ')}
-       ORDER BY ii.id`,
-      values
-    );
+    // Tìm theo tên nguyên liệu, làm ở server.
+    const search = String(req.query.q || '').trim();
+    if (search) {
+      values.push(`%${search}%`);
+      filters.push(`i.name ILIKE $${values.length}`);
+    }
+
+    const paging = wantsPaging(req) ? parsePaging(req) : null;
+    // Phiếu nhập mới nhất lên đầu khi phân trang - trang 1 phải là những gì vừa
+    // nhập, chứ không phải phiếu từ ngày khai trương như thứ tự theo id tăng dần.
+    const baseQuery = `
+      SELECT ii.*, i.name AS ingredient_name, u.symbol AS unit_symbol${paging ? ', COUNT(*) OVER()::INT AS total_count' : ''}
+      FROM inventory_imports ii
+      LEFT JOIN ingredients i ON ii.ingredient_id = i.id
+      LEFT JOIN units u ON ii.unit_id = u.id
+      WHERE ${filters.join(' AND ')}
+      ORDER BY ${paging ? 'ii.created_at DESC, ii.id DESC' : 'ii.id'}`;
+
+    const { sql, values: queryValues } = paging
+      ? withPaging(baseQuery, values, paging)
+      : { sql: baseQuery, values };
+
+    const result = await db.query(sql, queryValues);
+
+    if (paging) {
+      const { total, rows } = stripTotal(result.rows);
+      return res.json({ data: rows, total, page: paging.page, limit: paging.limit });
+    }
+
     res.json(result.rows);
   } catch (error) {
     next(error);

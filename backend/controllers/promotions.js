@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { logActivity } = require('../utils/activityLog');
 const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
 
 exports.getAllPromotions = async (req, res, next) => {
@@ -180,7 +181,18 @@ exports.togglePromotion = async (req, res, next) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy khuyến mại' });
     }
-    res.json(result.rows[0]);
+
+    const promo = result.rows[0];
+    await logActivity({ req }, {
+      action: promo.is_active ? 'promotion.enable' : 'promotion.disable',
+      entity_type: 'promotion',
+      entity_id: promo.id,
+      entity_label: promo.code,
+      branch_id: promo.branch_id,
+      detail: { is_active: promo.is_active },
+    });
+
+    res.json(promo);
   } catch (error) {
     next(error);
   }

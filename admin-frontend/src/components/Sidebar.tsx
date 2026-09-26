@@ -1,7 +1,8 @@
 import { Link, useLocation } from "react-router-dom";
 import { Menu, type MenuProps } from "antd";
-import { HomeOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, ExportOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined, ClusterOutlined } from "@ant-design/icons";
+import { HomeOutlined, LineChartOutlined, ReadOutlined, HistoryOutlined, SafetyCertificateOutlined, ShoppingOutlined, AppstoreOutlined, UserOutlined, ShoppingCartOutlined, InboxOutlined, ExportOutlined, BookOutlined, StarOutlined, KeyOutlined, ShopOutlined, FileExcelOutlined, TagsOutlined, ClusterOutlined } from "@ant-design/icons";
 import { useAuth } from "../contexts/AuthContext";
+import useCurrentUser from "../hooks/useCurrentUser";
 import useIsMobile from "../hooks/useIsMobile";
 
 export default function Sidebar() {
@@ -12,15 +13,7 @@ export default function Sidebar() {
   // there's no icon-only rail state, so ignore the persisted desktop collapse preference here.
   const effectiveCollapsed = isMobile ? false : sidebarCollapsed;
 
-  const currentUserRole = (() => {
-    try {
-      const raw = localStorage.getItem('user');
-      const user = raw ? JSON.parse(raw) : null;
-      return user?.role || '';
-    } catch {
-      return '';
-    }
-  })();
+  const { isStaff } = useCurrentUser();
 
   const menuItems: MenuProps['items'] = [
     {
@@ -28,6 +21,12 @@ export default function Sidebar() {
       icon: <HomeOutlined />,
       label: <Link to="/dashboard">Trang chủ</Link>,
     },
+    // Doanh thu ngày chỉ dành cho chủ quán - nhân viên không xem doanh thu.
+    ...(!isStaff ? [{
+      key: "/daily-revenue",
+      icon: <LineChartOutlined />,
+      label: <Link to="/daily-revenue">Doanh thu ngày</Link>,
+    }] : []),
     {
       key: "/products",
       icon: <ShoppingOutlined />,
@@ -73,7 +72,7 @@ export default function Sidebar() {
       icon: <TagsOutlined />,
       label: <Link to="/promotions">Khuyến mại</Link>,
     },
-    ...(currentUserRole !== 'staff' ? [
+    ...(!isStaff ? [
       {
         key: "/branches",
         icon: <ClusterOutlined />,
@@ -90,6 +89,16 @@ export default function Sidebar() {
         label: <Link to="/reports">Báo cáo</Link>,
       },
       {
+        key: "/data-health",
+        icon: <SafetyCertificateOutlined />,
+        label: <Link to="/data-health">Kiểm tra số liệu</Link>,
+      },
+      {
+        key: "/activity-logs",
+        icon: <HistoryOutlined />,
+        label: <Link to="/activity-logs">Nhật ký thao tác</Link>,
+      },
+      {
         key: "/api-key",
         icon: <KeyOutlined />,
         label: <Link to="/api-key">API Key</Link>,
@@ -97,6 +106,11 @@ export default function Sidebar() {
     ] : []),
     {
       type: 'divider',
+    },
+    {
+      key: "/guide",
+      icon: <ReadOutlined />,
+      label: <Link to="/guide">Hướng dẫn nhanh</Link>,
     },
   ];
 

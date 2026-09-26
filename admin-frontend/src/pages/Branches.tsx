@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Table, Button, Modal, Form, Input, Space, message, Tag, Card, Popconfirm, Checkbox } from "antd";
 import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined, StarOutlined, StarFilled } from "@ant-design/icons";
 import { branchAPI, Branch } from "../api/branchAPI";
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
 
 const Branches: React.FC = () => {
     const [branches, setBranches] = useState<Branch[]>([]);
@@ -17,15 +19,20 @@ const Branches: React.FC = () => {
             const data = await branchAPI.getAll();
             setBranches(data);
         } catch (err: any) {
-            message.error(err?.response?.data?.error || "Lỗi khi tải danh sách chi nhánh");
+            message.error(describeApiError(err, "Lỗi khi tải danh sách chi nhánh").message, 6);
         } finally {
             setLoading(false);
         }
     };
 
+    // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+    // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+    const { branchVersion } = useAuth();
+
     useEffect(() => {
         fetchBranches();
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [branchVersion]);
 
     const openAddModal = () => {
         setEditingBranch(null);
@@ -58,7 +65,7 @@ const Branches: React.FC = () => {
             setShowModal(false);
             fetchBranches();
         } catch (err: any) {
-            message.error(err?.response?.data?.error || "Lỗi khi lưu chi nhánh");
+            message.error(describeApiError(err, "Lỗi khi lưu chi nhánh").message, 6);
         } finally {
             setSubmitting(false);
         }
@@ -70,7 +77,7 @@ const Branches: React.FC = () => {
             message.success(branch.is_active ? "Đã vô hiệu hoá chi nhánh" : "Đã kích hoạt chi nhánh");
             fetchBranches();
         } catch (err: any) {
-            message.error(err?.response?.data?.error || "Lỗi khi cập nhật trạng thái");
+            message.error(describeApiError(err, "Lỗi khi cập nhật trạng thái").message, 6);
         }
     };
 
@@ -80,7 +87,7 @@ const Branches: React.FC = () => {
             message.success(`Đã đặt "${branch.name}" làm chi nhánh mặc định`);
             fetchBranches();
         } catch (err: any) {
-            message.error(err?.response?.data?.error || "Lỗi khi đặt chi nhánh mặc định");
+            message.error(describeApiError(err, "Lỗi khi đặt chi nhánh mặc định").message, 6);
         }
     };
 
@@ -90,7 +97,7 @@ const Branches: React.FC = () => {
             message.success("Đã xóa chi nhánh");
             fetchBranches();
         } catch (err: any) {
-            message.error(err?.response?.data?.error || "Lỗi khi xóa chi nhánh");
+            message.error(describeApiError(err, "Lỗi khi xóa chi nhánh").message, 6);
         }
     };
 
@@ -143,7 +150,7 @@ const Branches: React.FC = () => {
     ];
 
     return (
-        <Card bordered={false} style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
+        <Card variant="borderless" style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
             <div style={{ display: "flex", flexWrap: "wrap", rowGap: 12, justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
                 <h2 style={{ fontSize: 24, fontWeight: "bold", color: "#111", margin: 0 }}>Quản lý chi nhánh</h2>
                 <Space>
@@ -161,7 +168,9 @@ const Branches: React.FC = () => {
                 loading={loading}
                 pagination={{ pageSize: 10 }}
                 locale={{ emptyText: "Chưa có chi nhánh nào" }}
-            />
+            
+              scroll={{ x: 'max-content' }}
+              />
 
             <Modal
                 title={editingBranch ? "Sửa chi nhánh" : "Thêm chi nhánh mới"}

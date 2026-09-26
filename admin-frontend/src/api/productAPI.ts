@@ -1,10 +1,35 @@
-import axiosClient from "./axiosClient";
+import axiosClient, { normalizePage } from "./axiosClient";
 import { Product } from "../types/Product";
+
+export interface ProductPage {
+  data: Product[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: { total: number; active: number; hidden: number };
+}
 
 export const productAPI = {
   getAll: async (): Promise<Product[]> => {
     const res = await axiosClient.get("/products");
     return res.data;
+  },
+
+  // Bản có phân trang + lọc phía server. Server chỉ đổi định dạng trả về khi có
+  // tham số `page`, nên getAll() ở trên và shop-frontend vẫn nhận mảng như cũ.
+  getPage: async (query: {
+    page: number; limit: number; search?: string; active?: boolean; category_id?: number;
+  }): Promise<ProductPage> => {
+    const res = await axiosClient.get("/products", { params: query });
+    const page = normalizePage<Product>(res.data, query.limit);
+    return {
+      ...page,
+      summary: res.data?.summary ?? {
+        total: page.total,
+        active: page.data.filter((p) => p.is_active !== false).length,
+        hidden: page.data.filter((p) => p.is_active === false).length,
+      },
+    };
   },
 
   getById: async (id: number): Promise<Product> => {

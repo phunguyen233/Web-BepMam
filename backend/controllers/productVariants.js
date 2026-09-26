@@ -1,13 +1,15 @@
 const db = require('../config/db');
-const { computeStockSufficiencyForAllVariants } = require('../utils/inventoryAllocation');
+const { computeVariantStockStatus } = require('../utils/inventoryAllocation');
 
-// Lightweight "đủ nguyên liệu / hết nguyên liệu" signal per variant for the order-creation
-// product picker - { [product_variant_id]: boolean }, only variants with a recipe included.
+// Tình trạng nguyên liệu của từng biến thể, cho ô chọn món khi lên đơn.
+//
+// Trả về đủ thông tin để người bán quyết định ngay tại chỗ: còn làm được bao
+// nhiêu phần, trong đó bao nhiêu là túi đóng gói sẵn, và nếu thiếu thì thiếu
+// đúng nguyên liệu nào - thay vì chỉ một chữ "hết nguyên liệu" không rõ vì sao.
 exports.getStockSufficiency = async (req, res, next) => {
   try {
     const shop_id = req.user.shop_id;
-    const sufficiency = await computeStockSufficiencyForAllVariants(db, shop_id);
-    res.json(sufficiency);
+    res.json(await computeVariantStockStatus(db, shop_id));
   } catch (error) {
     next(error);
   }

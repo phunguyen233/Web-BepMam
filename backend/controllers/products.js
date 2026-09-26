@@ -1,13 +1,42 @@
 const db = require('../config/db');
 const { uploadImage, deleteImage } = require('../utils/cloudinaryUpload');
 const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
+const { wantsPaging, parsePaging, withPaging, stripTotal } = require('../utils/pagination');
+const { logActivity, diffFields } = require('../utils/activityLog');
+const { redactProducts } = require('../utils/redactForRole');
+
+// Những trường đáng ghi vào nhật ký khi sửa sản phẩm. Giá bán và giá vốn là hai
+// thứ hay bị hỏi lại nhất ("ai hạ giá món này?"), trạng thái hiển thị đứng thứ ba.
+const PRODUCT_LOGGED_FIELDS = ['name', 'price', 'cost_price', 'category_id', 'is_active', 'product_code'];
+
+// Đọc bản ghi trước khi sửa để so sánh được cũ/mới. Một truy vấn nhỏ thêm, đổi
+// lại nhật ký nói được "giá từ 25.000 lên 30.000" thay vì chỉ "đã sửa sản phẩm".
+const loadProductForLog = async (id, shop_id) => {
+  const result = await db.query('SELECT * FROM products WHERE id = $1 AND shop_id = $2', [id, shop_id]);
+  return result.rows[0] || null;
+};
+
+// Ghi nhật ký cho cả hai đường sửa sản phẩm (có ảnh và không ảnh) - chúng dùng
+// chung một câu UPDATE nên cũng nên dùng chung một chỗ ghi nhật ký.
+const logProductUpdate = async (req, before, after) => {
+  const changes = diffFields(before, after, PRODUCT_LOGGED_FIELDS);
+  if (!changes) return;
+  await logActivity({ req }, {
+    action: 'product.update',
+    entity_type: 'product',
+    entity_id: after.id,
+    entity_label: after.name,
+    branch_id: after.branch_id,
+    detail: changes,
+  });
+};
 
 exports.getAllProducts = async (req, res, next) => {
   try {
     const { active, category_id, search } = req.query;
     // Support both admin token and API key authentication
     const shop_id = req.user.shop_id;
-    // Storefront (role 'shop') always sees the whole shop's catalog regardless of branch.
+    // Storefront (role 'shop', x-api-key) is scoped to the shop's main branch, like its orders.
     const branch_id = await getEffectiveBranchId(req);
     const filters = [];
     const values = [];
@@ -35,15 +64,28 @@ exports.getAllProducts = async (req, res, next) => {
     }
 
     const whereClause = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
-    const query = `
-      SELECT p.*, c.name AS category_name
+
+    // Tổng số sản phẩm đang bán / đang ẩn tính trên TOÀN BỘ danh mục khớp bộ lọc,
+    // không phải chỉ trang đang xem - các thẻ số liệu trên giao diện cần con số
+    // thật chứ không phải "20 dòng đầu tiên".
+    const paging = wantsPaging(req) ? parsePaging(req) : null;
+
+    const baseQuery = `
+      SELECT p.*, c.name AS category_name${paging ? ', COUNT(*) OVER()::INT AS total_count' : ''}
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       ${whereClause}
-      ORDER BY p.id
-    `;
-    const result = await db.query(query, values);
-    const products = result.rows;
+      ORDER BY p.id`;
+
+    const { sql, values: queryValues } = paging
+      ? withPaging(baseQuery, values, paging)
+      : { sql: baseQuery, values };
+
+    const result = await db.query(sql, queryValues);
+    const { total, rows: pagedRows } = paging
+      ? stripTotal(result.rows)
+      : { total: result.rows.length, rows: result.rows };
+    const products = pagedRows;
 
     if (products.length > 0) {
       const productIds = products.map((p) => p.id);
@@ -64,7 +106,37 @@ exports.getAllProducts = async (req, res, next) => {
       }
     }
 
-    res.json(products);
+    if (paging) {
+      // Bộ đếm "Đang bán / Đang ẩn" cố ý BỎ QUA bộ lọc trạng thái, nếu không thì
+      // chọn tab "Đang ẩn" sẽ làm số "Đang bán" tụt về 0.
+      //
+      // Phải dựng lại mảng tham số riêng chứ không cắt bớt mệnh đề từ mảng cũ:
+      // Postgres báo lỗi ngay khi số tham số truyền vào nhiều hơn số placeholder
+      // thật sự xuất hiện trong câu truy vấn.
+      const statsValues = [shop_id];
+      const statsFilters = ['p.shop_id = $1'];
+      const addStat = (value) => { statsValues.push(value); return `$${statsValues.length}`; };
+      if (branch_id) statsFilters.push(`p.branch_id = ${addStat(branch_id)}`);
+      if (category_id) statsFilters.push(`p.category_id = ${addStat(category_id)}`);
+      if (search) statsFilters.push(`p.name ILIKE ${addStat(`%${search}%`)}`);
+
+      const statsResult = await db.query(
+        `SELECT COUNT(*)::INT AS total,
+                COUNT(*) FILTER (WHERE p.is_active IS NOT FALSE)::INT AS active,
+                COUNT(*) FILTER (WHERE p.is_active IS FALSE)::INT AS hidden
+         FROM products p WHERE ${statsFilters.join(' AND ')}`,
+        statsValues
+      );
+      return res.json({
+        data: redactProducts(req.user, products),
+        total,
+        page: paging.page,
+        limit: paging.limit,
+        summary: statsResult.rows[0],
+      });
+    }
+
+    res.json(redactProducts(req.user, products));
   } catch (error) {
     next(error);
   }
@@ -134,7 +206,7 @@ exports.getProductById = async (req, res, next) => {
       product.variants = [];
     }
 
-    res.json(product);
+    res.json(redactProducts(req.user, product));
   } catch (error) {
     next(error);
   }
@@ -250,10 +322,12 @@ exports.updateProduct = async (req, res, next) => {
       image_url = $5, category_id = $6, is_active = $7, product_code = $8
      WHERE ${filters.join(' AND ')} RETURNING *`;
 
+    const before = await loadProductForLog(id, shop_id);
     const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
+    await logProductUpdate(req, before, result.rows[0]);
     res.json(result.rows[0]);
   } catch (error) {
     next(error);
@@ -289,10 +363,12 @@ exports.updateProductWithImage = async (req, res, next) => {
       image_url = $5, category_id = $6, is_active = $7, product_code = $8
      WHERE ${filters.join(' AND ')} RETURNING *`;
 
+    const before = await loadProductForLog(id, shop_id);
     const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
+    await logProductUpdate(req, before, result.rows[0]);
 
     res.json({
       message: 'Product updated successfully',
@@ -316,19 +392,29 @@ exports.deleteProduct = async (req, res, next) => {
       filters.push(`branch_id = $${values.length}`);
     }
 
-    const query = `DELETE FROM products WHERE ${filters.join(' AND ')} RETURNING id, image_url`;
+    const query = `DELETE FROM products WHERE ${filters.join(' AND ')} RETURNING id, name, price, image_url, branch_id`;
 
     const result = await db.query(query, values);
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     }
 
+    const deleted = result.rows[0];
+    await logActivity({ req }, {
+      action: 'product.delete',
+      entity_type: 'product',
+      entity_id: deleted.id,
+      entity_label: deleted.name,
+      branch_id: deleted.branch_id,
+      detail: { price: deleted.price },
+    });
+
     res.json({ message: 'Product deleted successfully' });
   } catch (error) {
     // Foreign key violation: product is referenced by existing orders and cannot be hard-deleted
     if (error.code === '23503') {
       return res.status(409).json({
-        error: 'Không thể xóa sản phẩm này vì đã có đơn hàng sử dụng sản phẩm. Vui lòng ẩn sản phẩm (chuyển trạng thái "Hết hàng") thay vì xóa.',
+        error: 'Không xóa được vì đã có đơn hàng dùng sản phẩm này — xóa đi sẽ làm hỏng số liệu của các đơn cũ. Hãy tắt hiển thị sản phẩm (chuyển sang "Đang ẩn") để ngừng bán mà vẫn giữ lịch sử.',
       });
     }
     next(error);

@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import { Table, Button, Modal, Form, Input, message } from "antd";
 import { EditOutlined, DeleteOutlined, PlusOutlined, AppstoreOutlined, SearchOutlined, ShoppingOutlined } from "@ant-design/icons";
 import { categoryAPI, Category } from "../api/categoryAPI";
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
 
 const Categories: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
@@ -13,9 +15,14 @@ const Categories: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
   useEffect(() => {
     fetchCategories();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const fetchCategories = async () => {
     try {
@@ -24,7 +31,7 @@ const Categories: React.FC = () => {
       setCategories(data || []);
     } catch (err: any) {
       console.error("Error fetching categories:", err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải danh mục, vui lòng thử tải lại trang.");
+      message.error(describeApiError(err, "Lỗi khi tải danh mục, vui lòng thử tải lại trang.").message, 6);
     } finally {
       setInitialLoading(false);
     }
@@ -53,7 +60,7 @@ const Categories: React.FC = () => {
       setCurrentId(null);
       await fetchCategories();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lưu danh mục, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi lưu danh mục, vui lòng thử lại.").message, 6);
     } finally {
       setLoading(false);
     }
@@ -72,7 +79,7 @@ const Categories: React.FC = () => {
       message.success("Xóa danh mục thành công!");
       await fetchCategories();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi xóa danh mục, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi xóa danh mục, vui lòng thử lại.").message, 6);
     }
   };
 
@@ -211,7 +218,9 @@ const Categories: React.FC = () => {
            position: ['bottomCenter'],
            className: "mt-8"
         }}
-      />
+      
+        scroll={{ x: 'max-content' }}
+        />
 
       <Modal
         title={

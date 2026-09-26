@@ -6,6 +6,8 @@ import { ingredientAPI, Ingredient } from "../api/ingredientAPI";
 import { packagingMaterialAPI, PackagingMaterial } from "../api/packagingMaterialAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
 import { orderAPI, Order } from "../api/orderAPI";
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
 
 const EXPORT_TYPE_LABELS: Record<ExportType, string> = {
   manual: "Xuất thủ công",
@@ -87,7 +89,7 @@ const InventoryExports = () => {
       setExportsList(data);
     } catch (err: any) {
       console.error(err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách phiếu xuất kho, vui lòng thử tải lại trang.");
+      message.error(describeApiError(err, "Lỗi khi lấy danh sách phiếu xuất kho, vui lòng thử tải lại trang.").message, 6);
     } finally {
       setLoading(false);
     }
@@ -107,14 +109,19 @@ const InventoryExports = () => {
       setOrders((ordersData || []).filter((o) => o.status !== "cancelled"));
     } catch (err: any) {
       console.error(err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải dữ liệu tham chiếu, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi tải dữ liệu tham chiếu, vui lòng thử lại.").message, 6);
     }
   };
+
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
 
   useEffect(() => {
     fetchExports();
     fetchReferenceData();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const handleReload = async () => {
     await Promise.all([fetchExports(), fetchReferenceData()]);
@@ -197,7 +204,7 @@ const InventoryExports = () => {
       setOrderExportLines(orderLines);
     } catch (err: any) {
       console.error(err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy chi tiết đơn hàng, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi lấy chi tiết đơn hàng, vui lòng thử lại.").message, 6);
     } finally {
       setOrderLoading(false);
     }
@@ -242,7 +249,7 @@ const InventoryExports = () => {
         if (insufficient?.length) {
           message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name || ""})`);
         } else {
-          message.error(backendMessage || "Lỗi khi tạo phiếu xuất kho, vui lòng thử lại.");
+          message.error(backendMessage || describeApiError(err, "Lỗi khi tạo phiếu xuất kho, vui lòng thử lại.").message, 6);
         }
       } finally {
         setSubmitting(false);
@@ -280,7 +287,7 @@ const InventoryExports = () => {
       if (insufficient?.length) {
         message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity})`);
       } else {
-        message.error(backendMessage || "Lỗi khi tạo phiếu xuất kho, vui lòng thử lại.");
+        message.error(backendMessage || describeApiError(err, "Lỗi khi tạo phiếu xuất kho, vui lòng thử lại.").message, 6);
       }
     } finally {
       setSubmitting(false);
@@ -293,7 +300,7 @@ const InventoryExports = () => {
       setDetail(data);
     } catch (err: any) {
       console.error(err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy chi tiết phiếu xuất kho, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi lấy chi tiết phiếu xuất kho, vui lòng thử lại.").message, 6);
     }
   };
 
@@ -304,7 +311,7 @@ const InventoryExports = () => {
       fetchExports();
       fetchReferenceData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi xóa phiếu xuất kho, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi xóa phiếu xuất kho, vui lòng thử lại.").message, 6);
     }
   };
 
@@ -354,7 +361,7 @@ const InventoryExports = () => {
   ];
 
   return (
-    <Card bordered={false} style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
+    <Card variant="borderless" style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
       <div style={{ display: "flex", flexWrap: "wrap", rowGap: 12, justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <h2 style={{ fontSize: 24, fontWeight: "bold", color: "#111", margin: 0 }}>Xuất kho</h2>
         <Space>
@@ -370,12 +377,14 @@ const InventoryExports = () => {
         </Space>
       </div>
 
-      <Table columns={columns} dataSource={exportsList} rowKey="id" loading={loading} pagination={{ pageSize: 10, showSizeChanger: false }} bordered={false} />
+      <Table columns={columns} dataSource={exportsList} rowKey="id" loading={loading} pagination={{ pageSize: 10, showSizeChanger: false }} bordered={false} 
+        scroll={{ x: 'max-content' }}
+        />
 
       {/* Add export modal */}
       <Modal title="Thêm phiếu xuất kho" open={showAddModal} onCancel={() => setShowAddModal(false)} footer={null} width={800}>
         <Form layout="vertical" onFinish={handleSubmit}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
             <Form.Item label="Loại xuất kho">
               <Select value={exportType} onChange={(v) => { setExportType(v); setSelectedOrderId(undefined); setOrderExportLines([]); }}>
                 {(Object.keys(EXPORT_TYPE_LABELS) as ExportType[]).map((t) => (
@@ -526,7 +535,9 @@ const InventoryExports = () => {
                 { title: "Lý do", dataIndex: "export_reason", render: (v: ExportReason) => EXPORT_REASON_LABELS[v] || v },
                 { title: "Giá vốn", dataIndex: "total_cost", render: (v: number) => `${Number(v).toLocaleString("vi-VN")}₫` },
               ]}
-            />
+            
+              scroll={{ x: 'max-content' }}
+              />
           </>
         )}
       </Modal>

@@ -5,8 +5,12 @@ import { ingredientAPI, Ingredient } from "../api/ingredientAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
 import { receiptAPI, InventoryImport } from "../api/receiptAPI";
 import { packagingMaterialAPI, PackagingMaterial } from "../api/packagingMaterialAPI";
+import { useAuth } from "../contexts/AuthContext";
+import useCurrentUser from "../hooks/useCurrentUser";
+import { describeApiError } from "../api/axiosClient";
 
 const Ingredients: React.FC = () => {
+  const { isStaff } = useCurrentUser();
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [search, setSearch] = useState("");
@@ -50,7 +54,7 @@ const Ingredients: React.FC = () => {
         unitAPI.getAll(),
         packagingMaterialAPI.getAll().catch((err: any) => {
           console.error("Error fetching packaging materials:", err);
-          message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải danh sách vật tư, số liệu trên trang có thể chưa đầy đủ.");
+          message.error(describeApiError(err, "Lỗi khi tải danh sách vật tư, số liệu trên trang có thể chưa đầy đủ.").message, 6);
           return [];
         }),
       ]);
@@ -59,13 +63,18 @@ const Ingredients: React.FC = () => {
       setMaterials(materialsData || []);
     } catch (error: any) {
       console.error("Error fetching data:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi tải dữ liệu nguyên liệu, vui lòng thử tải lại trang.");
+      message.error(describeApiError(error, "Lỗi khi tải dữ liệu nguyên liệu, vui lòng thử tải lại trang.").message, 6);
     }
   };
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
   useEffect(() => {
     fetchData();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const fmtQty = (v: any) => {
     const num = Number(v || 0);
@@ -140,6 +149,7 @@ const Ingredients: React.FC = () => {
             onClick={() => handleEditIngredient(record)}
             style={{ width: 36, height: 36, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 8, border: '1px solid #bbf7d0', backgroundColor: '#f0fdf4' }}
           />
+          {!isStaff && (
           <Button 
             icon={<DeleteOutlined style={{ color: '#ef4444' }} />} 
             onClick={() => {
@@ -153,6 +163,7 @@ const Ingredients: React.FC = () => {
             }}
             style={{ width: 36, height: 36, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 8, border: '1px solid #fecaca', backgroundColor: '#fef2f2' }}
           />
+          )}
         </div>
       ),
     },
@@ -192,7 +203,7 @@ const Ingredients: React.FC = () => {
       setShowAddModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi thêm nguyên liệu, vui lòng thử lại.");
+      message.error(describeApiError(err, "Lỗi khi thêm nguyên liệu, vui lòng thử lại.").message, 6);
     } finally {
       setAddLoading(false);
     }
@@ -245,7 +256,7 @@ const Ingredients: React.FC = () => {
         await fetchData();
       }
     } catch (error: any) {
-      message.error(error?.response?.data?.error || "Lỗi khi cập nhật nguyên liệu");
+      message.error(describeApiError(error, "Lỗi khi cập nhật nguyên liệu").message, 6);
     }
   };
 
@@ -256,7 +267,7 @@ const Ingredients: React.FC = () => {
       message.success("Xóa nguyên liệu thành công!");
       await fetchData();
     } catch (error: any) {
-      message.error(error?.response?.data?.error || "Lỗi khi xóa nguyên liệu");
+      message.error(describeApiError(error, "Lỗi khi xóa nguyên liệu").message, 6);
     }
   };
 
@@ -289,7 +300,7 @@ const Ingredients: React.FC = () => {
       setShowAddMaterialModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi thêm vật tư");
+      message.error(describeApiError(err, "Lỗi khi thêm vật tư").message, 6);
     } finally {
       setAddMaterialLoading(false);
     }
@@ -334,7 +345,7 @@ const Ingredients: React.FC = () => {
         await fetchData();
       }
     } catch (error: any) {
-      message.error(error?.response?.data?.error || "Lỗi khi cập nhật vật tư");
+      message.error(describeApiError(error, "Lỗi khi cập nhật vật tư").message, 6);
     }
   };
 
@@ -344,7 +355,7 @@ const Ingredients: React.FC = () => {
       message.success("Xóa vật tư thành công!");
       await fetchData();
     } catch (error: any) {
-      message.error(error?.response?.data?.error || "Lỗi khi xóa vật tư");
+      message.error(describeApiError(error, "Lỗi khi xóa vật tư").message, 6);
     }
   };
 
@@ -406,6 +417,7 @@ const Ingredients: React.FC = () => {
             onClick={() => handleEditMaterial(record)}
             style={{ width: 36, height: 36, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 8, border: '1px solid #bbf7d0', backgroundColor: '#f0fdf4' }}
           />
+          {!isStaff && (
           <Button
             icon={<DeleteOutlined style={{ color: '#ef4444' }} />}
             onClick={() => {
@@ -419,6 +431,7 @@ const Ingredients: React.FC = () => {
             }}
             style={{ width: 36, height: 36, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 8, border: '1px solid #fecaca', backgroundColor: '#fef2f2' }}
           />
+          )}
         </div>
       ),
     },
@@ -455,7 +468,7 @@ const Ingredients: React.FC = () => {
       setImportData({ ingredient_id: 0, quantity: null, unit_id: 0, import_price: null });
       await fetchData();
     } catch (error: any) {
-      message.error(error?.response?.data?.error || "Lỗi khi nhập kho");
+      message.error(describeApiError(error, "Lỗi khi nhập kho").message, 6);
     } finally {
       setImportLoading(false);
     }
@@ -618,7 +631,7 @@ const Ingredients: React.FC = () => {
                 </div>
 
                 {/* Stats Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 20, marginBottom: 32 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 20, marginBottom: 32 }}>
                   {/* Card 1 */}
                   <div style={{ backgroundColor: '#fff', padding: '12px 20px', borderRadius: 16, display: 'flex', alignItems: 'center', gap: 16, border: '1px solid #f3f4f6', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)' }}>
                      <div style={{ width: 40, height: 40, borderRadius: '50%', backgroundColor: '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -686,7 +699,9 @@ const Ingredients: React.FC = () => {
                      position: ['bottomRight']
                   }}
                   className="custom-ingredient-table"
-                />
+                
+                  scroll={{ x: 'max-content' }}
+                  />
               </>
             ),
           },
@@ -717,7 +732,7 @@ const Ingredients: React.FC = () => {
                 </div>
 
                 {/* Stats Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 20, marginBottom: 32 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 20, marginBottom: 32 }}>
                   <div style={{ backgroundColor: '#fff', padding: '12px 20px', borderRadius: 16, display: 'flex', alignItems: 'center', gap: 16, border: '1px solid #f3f4f6', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02), 0 2px 4px -2px rgba(0,0,0,0.02)' }}>
                      <div style={{ width: 40, height: 40, borderRadius: '50%', backgroundColor: '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                         <AppstoreOutlined style={{ fontSize: 20, color: '#16a34a' }} />
@@ -754,7 +769,9 @@ const Ingredients: React.FC = () => {
                   }}
                   locale={{ emptyText: "Chưa có vật tư đóng gói nào" }}
                   className="custom-ingredient-table"
-                />
+                
+                  scroll={{ x: 'max-content' }}
+                  />
               </>
             ),
           },
@@ -963,7 +980,9 @@ const Ingredients: React.FC = () => {
           dataSource={importHistory}
           rowKey="id"
           pagination={false}
-        />
+        
+          scroll={{ x: 'max-content' }}
+          />
       </Modal>
 
       {/* Add Packaging Material Modal */}

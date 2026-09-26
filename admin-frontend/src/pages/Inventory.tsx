@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Table, Button, Modal, Form, Select, Space, message, InputNumber, Tabs, Tag, Input, Alert } from "antd";
 import { PlusOutlined, DeleteOutlined, ReloadOutlined, SwapOutlined, MinusOutlined, InboxOutlined, SearchOutlined } from "@ant-design/icons";
 import { Ingredient, InventoryLog } from "../types";
@@ -13,6 +13,8 @@ import { packagingMaterialImportAPI, PackagingMaterialImport } from "../api/pack
 import { ingredientPackagingBatchAPI } from "../api/ingredientPackagingBatchAPI";
 import { ProductVariant } from "../types/Product";
 import { PackagingBatch, PackagingPlan, IngredientPackagingBatch } from "../types/Packaging";
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
 
 const { Option, OptGroup } = Select;
 
@@ -30,6 +32,12 @@ const PACKAGING_STATUS_LABELS: Record<string, { text: string; color: string }> =
 
 const Inventory: React.FC = () => {
   const [imports, setImports] = useState<any[]>([]);
+  // Phiếu nhập kho có thể lên tới hàng nghìn dòng theo thời gian, nên tải theo
+  // trang thay vì kéo hết về. Các danh mục còn lại (nguyên liệu, đơn vị, vật tư)
+  // vốn nhỏ và được dùng để đổ vào các ô chọn, nên vẫn lấy đầy đủ.
+  const [importsPage, setImportsPage] = useState(1);
+  const [importsPageSize, setImportsPageSize] = useState(20);
+  const [importsTotal, setImportsTotal] = useState(0);
   const [logs, setLogs] = useState<InventoryLog[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -83,9 +91,10 @@ const Inventory: React.FC = () => {
     import_price: ""
   });
 
-  useEffect(() => {
-    fetchData();
-  }, []);
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
 
   const handleReloadPage = async () => {
     await fetchData();
@@ -257,15 +266,33 @@ const Inventory: React.FC = () => {
     },
   ];
 
-  const fetchData = async () => {
-    const reportFailure = (label: string) => (err: any) => {
-      console.error(`Error fetching ${label}:`, err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || `Lỗi khi tải ${label}, số liệu trên trang có thể chưa đầy đủ.`);
-      return [];
-    };
+  const reportFailure = (label: string) => (err: any) => {
+    console.error(`Error fetching ${label}:`, err);
+    message.error(describeApiError(err, `Không tải được ${label}. Số liệu trên trang có thể chưa đầy đủ.`).message, 6);
+    return [];
+  };
+
+  // Danh sách phiếu nhập - phần DUY NHẤT thay đổi khi bấm sang trang khác.
+  //
+  // Trước đây mọi thứ nằm chung một hàm, nên chuyển từ trang 1 sang trang 2 của
+  // bảng phiếu nhập là gọi lại cả 9 API (nguyên liệu, đơn vị, nhật ký, biến thể,
+  // lô đóng gói, vật tư...) - tải lại vài trăm KB dữ liệu không hề đổi, và bảng
+  // giật một nhịp mỗi lần lật trang.
+  const fetchImports = useCallback(async () => {
     try {
-      const [importsData, ingredientsData, unitsData, logsData, variantsData, packagingData, materialsData, materialImportsData, ingredientPackagingData] = await Promise.all([
-        inventoryImportAPI.getAll(),
+      const data = await inventoryImportAPI.getPage({ page: importsPage, limit: importsPageSize });
+      setImports(data?.data || []);
+      setImportsTotal(data?.total || 0);
+    } catch (err: any) {
+      message.error(describeApiError(err, 'Không tải được danh sách phiếu nhập.').message, 6);
+    }
+  }, [importsPage, importsPageSize]);
+
+  // Dữ liệu tra cứu: đổ vào các ô chọn và các tab khác. Chỉ tải lại khi vào trang
+  // hoặc khi đổi chi nhánh, không liên quan tới việc lật trang phiếu nhập.
+  const fetchReferenceData = useCallback(async () => {
+    try {
+      const [ingredientsData, unitsData, logsData, variantsData, packagingData, materialsData, materialImportsData, ingredientPackagingData] = await Promise.all([
         ingredientAPI.getAll(),
         unitAPI.getAll(),
         inventoryLogAPI.getAll().catch(reportFailure('nhật ký kho')),
@@ -275,7 +302,6 @@ const Inventory: React.FC = () => {
         packagingMaterialImportAPI.getAll().catch(reportFailure('phiếu nhập vật tư')),
         ingredientPackagingBatchAPI.getAll().catch(reportFailure('lô đóng gói nguyên liệu')),
       ]);
-      setImports(importsData || []);
       setIngredients(ingredientsData || []);
       setUnits(unitsData || []);
       setLogs((logsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
@@ -285,10 +311,26 @@ const Inventory: React.FC = () => {
       setMaterialImports((materialImportsData || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0)));
       setIngredientPackagingBatches(ingredientPackagingData || []);
     } catch (err: any) {
-      console.error("Error fetching data:", err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi tải dữ liệu kho, vui lòng thử tải lại trang.");
+      message.error(describeApiError(err, 'Không tải được dữ liệu kho.').message, 6);
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sau khi nhập/xuất/đóng gói thì cả hai phần đều cũ - tải lại toàn bộ.
+  const fetchData = useCallback(async () => {
+    await Promise.all([fetchImports(), fetchReferenceData()]);
+  }, [fetchImports, fetchReferenceData]);
+
+  // Lật trang phiếu nhập chỉ gọi lại đúng một API.
+  useEffect(() => {
+    fetchImports();
+  }, [fetchImports, branchVersion]);
+
+  // Dữ liệu tra cứu chỉ tải khi vào trang hoặc đổi chi nhánh.
+  useEffect(() => {
+    fetchReferenceData();
+  }, [fetchReferenceData, branchVersion]);
+
 
   const handleImportStock = async (values: any) => {
     const ingredient_id = values.ingredient_id || formData.ingredient_id;
@@ -326,7 +368,7 @@ const Inventory: React.FC = () => {
       setShowModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi nhập kho");
+      message.error(describeApiError(err, "Lỗi khi nhập kho").message, 6);
     } finally {
       setLoading(false);
     }
@@ -338,7 +380,7 @@ const Inventory: React.FC = () => {
       message.success("Xóa phiếu nhập thành công!");
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi xóa phiếu nhập");
+      message.error(describeApiError(err, "Lỗi khi xóa phiếu nhập").message, 6);
     }
   };
 
@@ -378,7 +420,7 @@ const Inventory: React.FC = () => {
       setShowMaterialImportModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi nhập kho vật tư");
+      message.error(describeApiError(err, "Lỗi khi nhập kho vật tư").message, 6);
     } finally {
       setMaterialImportLoading(false);
     }
@@ -390,7 +432,7 @@ const Inventory: React.FC = () => {
       message.success("Xóa phiếu nhập thành công!");
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi xóa phiếu nhập");
+      message.error(describeApiError(err, "Lỗi khi xóa phiếu nhập").message, 6);
     }
   };
 
@@ -407,7 +449,7 @@ const Inventory: React.FC = () => {
       setShowAdjustModal(false);
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi điều chỉnh tồn kho");
+      message.error(describeApiError(err, "Lỗi khi điều chỉnh tồn kho").message, 6);
     } finally {
       setLoading(false);
     }
@@ -426,7 +468,7 @@ const Inventory: React.FC = () => {
         setPackPreview(plan);
       } catch (err: any) {
         setPackPreview(null);
-        message.error(err?.response?.data?.error || "Không tính được nguyên liệu cần dùng");
+        message.error(describeApiError(err, "Không tính được nguyên liệu cần dùng").message, 6);
       } finally {
         setPackPreviewLoading(false);
       }
@@ -494,7 +536,7 @@ const Inventory: React.FC = () => {
       if (insufficient?.length) {
         message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity} - ${insufficient[0].ingredient_name})`);
       } else {
-        message.error(backendMessage || "Lỗi khi đóng gói sản phẩm");
+        message.error(backendMessage || describeApiError(err, "Lỗi khi đóng gói sản phẩm").message, 6);
       }
     } finally {
       setPackSubmitting(false);
@@ -507,7 +549,7 @@ const Inventory: React.FC = () => {
       message.success("Đã xóa lô đóng gói!");
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi xóa lô đóng gói");
+      message.error(describeApiError(err, "Lỗi khi xóa lô đóng gói").message, 6);
     }
   };
 
@@ -534,7 +576,7 @@ const Inventory: React.FC = () => {
       if (insufficient?.length) {
         message.error(`${backendMessage} (còn ${insufficient[0].stock_quantity}, cần ${insufficient[0].needed_quantity})`);
       } else {
-        message.error(backendMessage || "Lỗi khi đóng gói nguyên liệu");
+        message.error(backendMessage || describeApiError(err, "Lỗi khi đóng gói nguyên liệu").message, 6);
       }
     } finally {
       setIngredientPackSubmitting(false);
@@ -547,7 +589,7 @@ const Inventory: React.FC = () => {
       message.success("Đã xóa lô đóng gói nguyên liệu!");
       await fetchData();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi xóa lô đóng gói nguyên liệu");
+      message.error(describeApiError(err, "Lỗi khi xóa lô đóng gói nguyên liệu").message, 6);
     }
   };
 
@@ -667,7 +709,20 @@ const Inventory: React.FC = () => {
                   dataSource={imports}
                   rowKey="id"
                   loading={loading}
-                  pagination={{ pageSize: 10 }}
+                  scroll={{ x: 'max-content' }}
+                  locale={{ emptyText: 'Chưa có phiếu nhập kho nào. Bấm "Nhập kho" để ghi phiếu đầu tiên.' }}
+                  pagination={{
+                    current: importsPage,
+                    pageSize: importsPageSize,
+                    total: importsTotal,
+                    showSizeChanger: true,
+                    pageSizeOptions: [20, 50, 100],
+                    showTotal: (total, range) => `${range[0]}–${range[1]} trên tổng ${total} phiếu`,
+                    onChange: (nextPage, nextSize) => {
+                      setImportsPage(nextPage);
+                      if (nextSize !== importsPageSize) setImportsPageSize(nextSize);
+                    },
+                  }}
                 />
               </>
             ),
@@ -696,7 +751,9 @@ const Inventory: React.FC = () => {
                   loading={loading}
                   pagination={{ pageSize: 10 }}
                   locale={{ emptyText: "Chưa có phiếu nhập vật tư nào" }}
-                />
+                
+                  scroll={{ x: 'max-content' }}
+                  />
               </>
             ),
           },
@@ -747,7 +804,9 @@ const Inventory: React.FC = () => {
                   loading={loading}
                   pagination={{ pageSize: 15 }}
                   locale={{ emptyText: "Chưa có lịch sử biến động kho" }}
-                />
+                
+                  scroll={{ x: 'max-content' }}
+                  />
               </>
             ),
           },
@@ -880,6 +939,7 @@ const Inventory: React.FC = () => {
                             ),
                           },
                         ]}
+                        scroll={{ x: 'max-content' }}
                       />
                     ),
                   }}
@@ -1018,6 +1078,7 @@ const Inventory: React.FC = () => {
                                     ),
                                   },
                                 ]}
+                                scroll={{ x: 'max-content' }}
                               />
                             ),
                           }}

@@ -1,5 +1,8 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 
+// Giá trị đại diện cho "Tất cả chi nhánh" (không giới hạn theo chi nhánh nào).
+export const ALL_BRANCHES = "all";
+
 type AuthContextType = {
   token: string | null;
   setToken: (t: string | null) => void;
@@ -9,6 +12,15 @@ type AuthContextType = {
   // a transient overlay state that shouldn't leak into the desktop push-sidebar preference.
   mobileSidebarOpen: boolean;
   setMobileSidebarOpen: (o: boolean) => void;
+
+  // Chi nhánh admin đang xem. Vẫn lưu xuống localStorage vì axiosClient đọc từ
+  // đó để gắn header X-Branch-Id, nhưng giờ có thêm state trong React để các
+  // trang biết mà tự tải lại dữ liệu.
+  selectedBranch: string;
+  setSelectedBranch: (branchId: string) => void;
+  /** Tăng lên mỗi lần đổi chi nhánh - các trang đưa vào mảng phụ thuộc của
+   *  useEffect để tự fetch lại, thay cho việc nạp lại toàn bộ trang. */
+  branchVersion: number;
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -24,6 +36,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+
+  const [selectedBranch, setSelectedBranchState] = useState<string>(() => {
+    try {
+      return localStorage.getItem("selected_branch_id") || ALL_BRANCHES;
+    } catch {
+      return ALL_BRANCHES;
+    }
+  });
+  const [branchVersion, setBranchVersion] = useState<number>(0);
+
+  // Đổi chi nhánh trước đây gọi window.location.reload(): với máy chủ cần thời
+  // gian khởi động, mỗi lần đổi là một màn hình trắng 30-60 giây. Giờ chỉ cập
+  // nhật state và tăng branchVersion để các trang tự tải lại dữ liệu của chúng.
+  const setSelectedBranch = (branchId: string) => {
+    try {
+      if (branchId === ALL_BRANCHES) localStorage.removeItem("selected_branch_id");
+      else localStorage.setItem("selected_branch_id", branchId);
+    } catch {}
+    setSelectedBranchState(branchId);
+    setBranchVersion((v) => v + 1);
+  };
 
   const setToken = (t: string | null) => {
     try {
@@ -49,6 +82,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const handler = (e: StorageEvent) => {
       if (e.key === "token") setTokenState(e.newValue);
       if (e.key === "sidebar_collapsed") setSidebarCollapsedState(e.newValue === "1");
+      if (e.key === "selected_branch_id") {
+        setSelectedBranchState(e.newValue || ALL_BRANCHES);
+        setBranchVersion((v) => v + 1);
+      }
     };
     window.addEventListener("storage", handler);
     return () => window.removeEventListener("storage", handler);
@@ -63,7 +100,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   return (
-    <AuthContext.Provider value={{ token, setToken, sidebarCollapsed, setSidebarCollapsed, mobileSidebarOpen, setMobileSidebarOpen }}>
+    <AuthContext.Provider value={{
+      token, setToken,
+      sidebarCollapsed, setSidebarCollapsed,
+      mobileSidebarOpen, setMobileSidebarOpen,
+      selectedBranch, setSelectedBranch, branchVersion,
+    }}>
       {children}
     </AuthContext.Provider>
   );

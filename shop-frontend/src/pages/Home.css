@@ -1,0 +1,73 @@
+.home3d {
+  text-align: left;
+  background: #f7f5ee;
+  color: #16361f;
+  overflow-x: clip;
+}
+
+.font-serif-display {
+  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+}
+
+/* overflow: clip can't be scrolled programmatically (scrollIntoView, focus); hidden is the fallback */
+.bm-clip {
+  overflow: hidden;
+  overflow: clip;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.bm-glass {
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow: 0 10px 40px -18px rgba(22, 54, 31, 0.35);
+}
+
+.bm-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(70px);
+  pointer-events: none;
+}
+
+.bm-grid-bg {
+  background-image:
+    linear-gradient(rgba(22, 54, 31, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(22, 54, 31, 0.06) 1px, transparent 1px);
+  background-size: 56px 56px;
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 20%, transparent 70%);
+  mask-image: radial-gradient(ellipse at center, #000 20%, transparent 70%);
+}
+
+.bm-outline-text {
+  color: transparent;
+  -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.18);
+}
+
+@keyframes bm-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+.bm-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: bm-marquee 45s linear infinite;
+}
+
+.bm-marquee-track.is-reverse {
+  animation-direction: reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bm-marquee-track { animation: none; }
+}

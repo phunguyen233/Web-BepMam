@@ -6,6 +6,7 @@ import Header from "./components/Header";
 import RequireAuth from "./components/RequireAuth";
 import useIsMobile from "./hooks/useIsMobile";
 import Dashboard from "./pages/Dashboard";
+import DailyRevenue from "./pages/DailyRevenue";
 import Products from "./pages/Products";
 import Categories from "./pages/Categories";
 import Customers from "./pages/Customers";
@@ -19,24 +20,21 @@ import ApiKey from "./pages/ApiKey";
 import Staffs from "./pages/Staffs";
 import Branches from "./pages/Branches";
 import Reports from "./pages/Reports";
+import ActivityLogs from "./pages/ActivityLogs";
+import DataHealth from "./pages/DataHealth";
+import Guide from "./pages/Guide";
 import Auth from "./pages/Auth";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
+import useCurrentUser from "./hooks/useCurrentUser";
+import viVN from "antd/locale/vi_VN";
+import { THEME } from "./theme";
 
 const { Content, Sider } = Layout;
 
 function InnerApp() {
   const { token, sidebarCollapsed, mobileSidebarOpen, setMobileSidebarOpen } = useAuth();
   const isMobile = useIsMobile();
-  const currentUser = React.useMemo(() => {
-    try {
-      const raw = localStorage.getItem('user');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  }, []);
-
-  const isStaff = currentUser?.role === 'staff';
+  const { isStaff } = useCurrentUser();
 
   // Crossing back to desktop should always leave the mobile drawer closed, so it
   // doesn't reappear open next time the viewport shrinks below the breakpoint.
@@ -81,12 +79,18 @@ function InnerApp() {
               margin: isMobile ? '12px 8px' : '24px 16px',
               padding: isMobile ? 12 : 24,
               background: '#fff',
-              minHeight: '100vh',
+              // Trừ đi chiều cao Header (64px) - trước đây để nguyên 100vh khiến
+              // trang lúc nào cũng cao hơn màn hình đúng một khoảng Header và
+              // sinh thanh cuộn dọc thừa ngay cả khi nội dung rất ngắn.
+              minHeight: 'calc(100vh - 64px)',
               overflowX: 'hidden',
             }}>
               <Routes>
                 <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
                 <Route path="/" element={<RequireAuth><Dashboard /></RequireAuth>} />
+                {/* Trang này chỉ có doanh thu và lợi nhuận - đúng thứ nhân viên
+                    không được xem, nên chặn hẳn thay vì cho vào rồi che gần hết. */}
+                <Route path="/daily-revenue" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><DailyRevenue /></RequireAuth>} />
                 <Route path="/products" element={<RequireAuth><Products /></RequireAuth>} />
                 <Route path="/categories" element={<RequireAuth><Categories /></RequireAuth>} />
                 <Route path="/customers" element={<RequireAuth><Customers /></RequireAuth>} />
@@ -100,6 +104,9 @@ function InnerApp() {
                 <Route path="/branches" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Branches /></RequireAuth>} />
                 <Route path="/reports" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><Reports /></RequireAuth>} />
                 <Route path="/api-key" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ApiKey /></RequireAuth>} />
+                <Route path="/activity-logs" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ActivityLogs /></RequireAuth>} />
+                <Route path="/data-health" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><DataHealth /></RequireAuth>} />
+                <Route path="/guide" element={<RequireAuth><Guide /></RequireAuth>} />
                 <Route path="*" element={<RequireAuth><Dashboard /></RequireAuth>} />
               </Routes>
             </Content>
@@ -122,10 +129,24 @@ function InnerApp() {
 function App() {
   return (
     <AuthProvider>
+      {/* Toàn bộ token giao diện lấy từ src/theme.ts - một chỗ duy nhất để đổi
+          màu thương hiệu, thay vì đi sửa tay hàng trăm style inline rải rác. */}
       <ConfigProvider
+        locale={viVN}
         theme={{
           token: {
-            colorPrimary: '#16a34a',
+            colorPrimary: THEME.primaryGreen,
+            colorSuccess: THEME.success,
+            colorWarning: THEME.warning,
+            colorError: THEME.danger,
+            colorInfo: THEME.info,
+            colorTextBase: THEME.textDark,
+            borderRadius: 8,
+            fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif",
+          },
+          components: {
+            Card: { borderRadiusLG: THEME.radiusPanel },
+            Table: { headerBg: THEME.bgSubtle },
           },
         }}
       >

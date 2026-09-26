@@ -6,6 +6,7 @@ import { ingredientAPI } from "../api/ingredientAPI";
 import { receiptAPI } from "../api/receiptAPI";
 import type { InventoryImport as InventoryImportType } from "../api/receiptAPI";
 import { unitAPI, Unit } from "../api/unitAPI";
+import { useAuth } from "../contexts/AuthContext";
 
 const InventoryImport: React.FC = () => {
   const [imports, setImports] = useState<InventoryImportType[]>([]);
@@ -24,9 +25,14 @@ const InventoryImport: React.FC = () => {
     import_price: ""
   });
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
   useEffect(() => {
     fetchData();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const handleReloadPage = async () => {
     await fetchData();
@@ -258,7 +264,9 @@ const InventoryImport: React.FC = () => {
           dataSource={filteredImports}
           rowKey="id"
           pagination={{ pageSize: 10 }}
-        />
+        
+          scroll={{ x: 'max-content' }}
+          />
       </div>
     </div>
   );

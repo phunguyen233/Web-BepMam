@@ -1,14 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Card, Row, Col, Typography, Button, Modal, DatePicker, Radio, Checkbox, Select, InputNumber, Space, message, Form } from 'antd';
-import { FileExcelOutlined, BarChartOutlined, ShoppingCartOutlined, ShopOutlined, UserOutlined, DatabaseOutlined, AppstoreOutlined, PartitionOutlined } from '@ant-design/icons';
+import { Card, Row, Col, Typography, Button, Modal, DatePicker, Radio, Checkbox, InputNumber, Space, message, Form, Table, Tooltip, Empty } from 'antd';
+import { FileExcelOutlined, BarChartOutlined, ShoppingCartOutlined, ShopOutlined, UserOutlined, DatabaseOutlined, AppstoreOutlined, PartitionOutlined, QuestionCircleOutlined, EyeOutlined, ClusterOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { saveAs } from 'file-saver';
 import ExcelJS from 'exceljs';
 import reportAPI from '../api/reportAPI';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
-const { Option } = Select;
 
 interface ReportField {
   label: string;
@@ -32,6 +31,7 @@ const cardItems = [
   { key: 'inventory', label: 'Kho', icon: <DatabaseOutlined /> },
   { key: 'ingredients', label: 'Nguyên liệu', icon: <PartitionOutlined /> },
   { key: 'recipes', label: 'Công thức', icon: <ShopOutlined /> },
+  { key: 'branches', label: 'So sánh chi nhánh', icon: <ClusterOutlined /> },
 ];
 
 const reportOptions: ReportOptions = {
@@ -173,6 +173,24 @@ const reportOptions: ReportOptions = {
       { label: 'Ngày giao dịch', value: 'transaction_date' },
     ],
   },
+  branches: {
+    title: 'SO SÁNH CÁC CHI NHÁNH',
+    radioOptions: [
+      { label: 'Tổng quan từng chi nhánh', value: 'comparison' },
+      { label: 'Doanh thu theo ngày & chi nhánh', value: 'daily_by_branch' },
+      { label: 'Sản phẩm bán chạy theo chi nhánh', value: 'top_products_by_branch' },
+    ],
+    filters: [],
+    fields: [
+      { label: 'Chi nhánh', value: 'branch_name' },
+      { label: 'Mã chi nhánh', value: 'branch_code' },
+      { label: 'Tổng đơn hàng', value: 'total_orders' },
+      { label: 'Tổng doanh thu', value: 'total_revenue' },
+      { label: 'Lợi nhuận', value: 'gross_profit' },
+      { label: 'Giá vốn', value: 'cogs' },
+      { label: 'Giá trị đơn trung bình', value: 'avg_order_value' },
+    ],
+  },
   recipes: {
     title: 'XUẤT BÁO CÁO CÔNG THỨC',
     radioOptions: [
@@ -193,6 +211,30 @@ const reportOptions: ReportOptions = {
 };
 
 const reportFieldsByType: Record<string, Record<string, ReportField[]>> = {
+  branches: {
+    comparison: [
+      { label: 'Chi nhánh', value: 'branch_name' },
+      { label: 'Mã chi nhánh', value: 'branch_code' },
+      { label: 'Tổng đơn hàng', value: 'total_orders' },
+      { label: 'Tổng doanh thu', value: 'total_revenue' },
+      { label: 'Giá vốn', value: 'cogs' },
+      { label: 'Lợi nhuận', value: 'gross_profit' },
+      { label: 'Giá trị đơn trung bình', value: 'avg_order_value' },
+    ],
+    daily_by_branch: [
+      { label: 'Ngày', value: 'date' },
+      { label: 'Chi nhánh', value: 'branch_name' },
+      { label: 'Tổng đơn hàng', value: 'total_orders' },
+      { label: 'Tổng doanh thu', value: 'total_revenue' },
+      { label: 'Lợi nhuận', value: 'gross_profit' },
+    ],
+    top_products_by_branch: [
+      { label: 'Chi nhánh', value: 'branch_name' },
+      { label: 'Tên sản phẩm', value: 'product_name' },
+      { label: 'Số lượng bán', value: 'quantity_sold' },
+      { label: 'Doanh thu', value: 'revenue' },
+    ],
+  },
   revenue: {
     overview: [
       { label: 'Tổng doanh thu', value: 'total_revenue' },
@@ -555,26 +597,60 @@ const exportExcelReport = async (
   saveAs(blob, `${title.replace(/\s+/g, '_')}_${dayjs().format('YYYYMMDD_HHmmss')}.xlsx`);
 };
 
-const categoryOptions = [
-  { label: 'Tất cả', value: 'all' },
-  { label: 'Thức ăn', value: 'food' },
-  { label: 'Thức uống', value: 'drink' },
-];
+// Những nhóm báo cáo thật sự dùng khoảng ngày ở phía server.
+//
+// Trước đây ô chọn ngày chỉ hiện với 3 nhóm, nhưng openReportModal lại gán sẵn
+// dateRange = [đầu tháng, cuối tháng] cho MỌI nhóm. Antd Form vẫn giữ giá trị
+// của field không được render, nên ngày vẫn bị gửi lên - khiến "Danh sách khách
+// hàng" âm thầm chỉ ra khách đăng ký trong tháng này, còn khách cũ thì biến mất
+// mà người dùng không hề biết. Giờ danh sách này quyết định cả hai việc: hiện ô
+// chọn ngày, VÀ có gửi ngày lên server hay không.
+const REPORTS_WITH_DATE_RANGE = ['revenue', 'orders', 'inventory', 'products', 'customers', 'ingredients', 'branches'];
 
-const productOptions = [
-  { label: 'Tất cả sản phẩm', value: 'all' },
-  { label: 'Bánh mì', value: 'bread' },
-  { label: 'Trà sữa', value: 'milk_tea' },
-];
+// Gợi ý ý nghĩa khoảng ngày cho từng nhóm, vì cùng một ô lịch nhưng mỗi báo cáo
+// hiểu một kiểu - không nói rõ thì người dùng dễ tưởng mình lọc nhầm.
+const DATE_RANGE_HINT: Record<string, string> = {
+  revenue: 'Lọc theo ngày tạo đơn. Chỉ tính đơn đã hoàn thành.',
+  orders: 'Lọc theo ngày tạo đơn, gồm mọi trạng thái bạn chọn bên dưới.',
+  inventory: 'Lọc theo ngày phát sinh giao dịch nhập/xuất kho.',
+  products: 'Lọc số bán ra trong kỳ. Sản phẩm bán 0 cái vẫn hiện, ghi số 0.',
+  customers: 'Lọc số đơn của khách trong kỳ. Danh sách khách vẫn hiện đầy đủ, trừ báo cáo "Khách hàng mới" lọc theo ngày đăng ký.',
+  ingredients: 'Chỉ áp dụng cho hai báo cáo lịch sử nhập/xuất. Tồn kho luôn là số hiện tại.',
+  branches: 'Lọc theo ngày tạo đơn. Chỉ tính đơn đã hoàn thành.',
+};
+
+const formatCell = (value: any, fieldKey: string) => {
+  if (value === null || typeof value === 'undefined' || value === '') return '—';
+  if (/(revenue|price|cost|spent|profit|amount|value|doanh_thu)/i.test(fieldKey) && !isNaN(Number(value))) {
+    return `${Number(value).toLocaleString('vi-VN')} đ`;
+  }
+  if (/(created_at|transaction_date)/i.test(fieldKey)) {
+    return dayjs(value).isValid() ? dayjs(value).format('DD/MM/YYYY HH:mm') : String(value);
+  }
+  if (typeof value === 'number') return value.toLocaleString('vi-VN');
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+};
 
 function Reports() {
   const [activeReport, setActiveReport] = useState<string | null>(null);
   const [modalVisible, setModalVisible] = useState(false);
   const [form] = Form.useForm();
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  // Kết quả xem trước: người dùng thấy số ngay trên màn hình rồi mới quyết định
+  // có tải file hay không, thay vì phải mở Excel chỉ để đọc một con số.
+  const [preview, setPreview] = useState<{ rows: any[]; fields: ReportField[]; params: Record<string, any> } | null>(null);
 
   const reportConfig = useMemo(() => {
     return activeReport ? reportOptions[activeReport as keyof typeof reportOptions] : null;
   }, [activeReport]);
+
+  // useWatch thay cho form.getFieldValue('type'): getFieldValue không kích hoạt
+  // render lại, nên danh sách "Thông tin xuất" từng không đổi theo loại báo cáo
+  // cho tới khi có thứ khác tình cờ làm component render.
+  const watchedType = Form.useWatch('type', form);
+  const selectedType = watchedType || reportConfig?.radioOptions?.[0]?.value;
 
   const getFieldOptions = (reportKey: string, type?: string) => {
     if (!reportKey) return [];
@@ -591,14 +667,13 @@ function Reports() {
 
     setActiveReport(reportKey);
     setModalVisible(true);
+    setPreview(null);
     form.resetFields();
     form.setFieldsValue({
       dateRange: [dayjs().startOf('month'), dayjs().endOf('month')],
       type: initialType,
       fields: initialFields.map((field) => field.value),
       filterStatus: ['completed', 'pending', 'canceled'],
-      category: 'all',
-      product: 'all',
       vipThreshold: 1000000,
       format: 'excel',
     });
@@ -606,6 +681,9 @@ function Reports() {
 
   const handleFormValuesChange = (changedValues: any, allValues: any) => {
     if (!activeReport) return;
+
+    // Bất kỳ thay đổi nào cũng làm kết quả xem trước cũ không còn đúng nữa.
+    setPreview(null);
 
     if (changedValues.type) {
       const typeFields = getFieldOptions(activeReport, changedValues.type);
@@ -622,151 +700,145 @@ function Reports() {
     }
   };
 
-  const handleExport = async (values: any) => {
-    if (!activeReport || !reportConfig) {
-      message.error('Loại báo cáo không hợp lệ. Vui lòng thử lại.');
-      return;
-    }
+  // Chỉ gửi những tham số mà server thật sự dùng. Ngày chỉ đi kèm khi nhóm báo
+  // cáo này có ô chọn ngày - xem chú thích ở REPORTS_WITH_DATE_RANGE.
+  const buildParams = (values: any) => {
+    const params: Record<string, any> = { type: values.type };
 
-    if (!Object.prototype.hasOwnProperty.call(reportOptions, activeReport)) {
+    if (REPORTS_WITH_DATE_RANGE.includes(activeReport ?? '') && values.dateRange?.length === 2) {
+      params.startDate = values.dateRange[0].format('YYYY-MM-DD');
+      params.endDate = values.dateRange[1].format('YYYY-MM-DD');
+    }
+    if (activeReport === 'orders' && values.filterStatus) {
+      params.filterStatus = values.filterStatus;
+    }
+    if (activeReport === 'customers' && values.type === 'vip') {
+      params.vipThreshold = values.vipThreshold;
+    }
+    return params;
+  };
+
+  const describeError = (error: any, fallback: string) => {
+    if (error?.code === 'ECONNABORTED' || !error?.response) {
+      return 'Không nhận được phản hồi từ máy chủ. Máy chủ có thể đang khởi động (~30 giây) hoặc mạng bị gián đoạn — vui lòng thử lại.';
+    }
+    return error?.response?.data?.error || error?.response?.data?.message || fallback;
+  };
+
+  // Bước 1: lấy dữ liệu và hiện lên màn hình.
+  const handlePreview = async (values: any) => {
+    if (!activeReport || !reportConfig) {
       message.error('Loại báo cáo không hợp lệ. Vui lòng chọn lại.');
       return;
     }
 
     try {
-      const params: Record<string, any> = {
-        type: values.type,
-        category: values.category,
-        product: values.product,
-        vipThreshold: values.vipThreshold,
-      };
-
-      if (values.dateRange && values.dateRange.length === 2) {
-        params.startDate = values.dateRange[0].format('YYYY-MM-DD');
-        params.endDate = values.dateRange[1].format('YYYY-MM-DD');
-      }
-      if (values.filterStatus) params.filterStatus = values.filterStatus;
-
+      setLoadingPreview(true);
+      const params = buildParams(values);
       const rows = await reportAPI.getReport(activeReport, params);
-
-      if (!rows || rows.length === 0) {
-        message.warning('Không có dữ liệu để xuất');
-        return setModalVisible(false);
-      }
 
       const availableFields = getFieldOptions(activeReport, values.type);
       const selectedFields = availableFields.filter((f) => values.fields?.includes(f.value));
-      await exportExcelReport(reportConfig.title, selectedFields, rows, params.startDate, params.endDate);
-      message.success('Đã xuất file Excel');
-      setModalVisible(false);
+
+      if (!rows || rows.length === 0) {
+        setPreview({ rows: [], fields: selectedFields, params });
+        message.info('Khoảng thời gian hoặc bộ lọc này chưa có dữ liệu. Thử nới rộng khoảng ngày xem sao.');
+        return;
+      }
+
+      setPreview({ rows, fields: selectedFields, params });
     } catch (error: any) {
-      console.error('Export report error', error);
-      message.error(error?.response?.data?.error || 'Lỗi khi xuất báo cáo');
+      console.error('Preview report error', error);
+      message.error(describeError(error, 'Không lấy được dữ liệu báo cáo.'));
+    } finally {
+      setLoadingPreview(false);
     }
   };
 
+  // Bước 2: xuất đúng dữ liệu vừa xem, không gọi lại server.
+  const handleDownload = async () => {
+    if (!preview || !reportConfig || preview.rows.length === 0) return;
+    try {
+      setExporting(true);
+      await exportExcelReport(
+        reportConfig.title,
+        preview.fields,
+        preview.rows,
+        preview.params.startDate,
+        preview.params.endDate
+      );
+      message.success(`Đã tải file Excel (${preview.rows.length} dòng)`);
+    } catch (error: any) {
+      console.error('Export report error', error);
+      message.error('Không tạo được file Excel. Vui lòng thử lại.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // Trước đây mỗi nhóm báo cáo lặp lại gần như cùng một khối JSX, khác nhau đúng
+  // một hai ô. Hai trong số đó - "Danh mục" (Thức ăn/Thức uống) và "Sản phẩm"
+  // (Bánh mì/Trà sữa) - là danh sách gõ cứng, không lấy từ dữ liệu cửa hàng, và
+  // server cũng không hề đọc tới. Người dùng chọn "Thức uống" rồi xuất ra file
+  // đầy đủ mọi sản phẩm và tưởng hệ thống hỏng. Đã bỏ hẳn hai ô đó.
   const renderSpecificFields = () => {
     if (!activeReport) return null;
 
-    const selectedType = form.getFieldValue('type') || reportConfig?.radioOptions?.[0]?.value;
     const fieldOptions = getFieldOptions(activeReport, selectedType);
 
-    switch (activeReport) {
-      case 'revenue':
-        return (
-          <>
-            <Form.Item label="Loại báo cáo" name="type">
-              <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
-            </Form.Item>
-            <Form.Item label="Thông tin xuất" name="fields" rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 nội dung' }]}> 
-              <Checkbox.Group options={fieldOptions} />
-            </Form.Item>
-          </>
-        );
-      case 'orders':
-        return (
-          <>
-            <Form.Item label="Loại báo cáo" name="type">
-              <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
-            </Form.Item>
-            <Form.Item label="Bộ lọc - Trạng thái" name="filterStatus">
-              <Checkbox.Group options={reportConfig?.filters || []} />
-            </Form.Item>
-            <Form.Item label="Thông tin xuất" name="fields" rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 thông tin' }]}> 
-              <Checkbox.Group options={fieldOptions} />
-            </Form.Item>
-          </>
-        );
-      case 'products':
-        return (
-          <>
-            <Form.Item label="Loại báo cáo" name="type">
-              <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
-            </Form.Item>
-            <Form.Item label="Danh mục" name="category">
-              <Select>
-                {categoryOptions.map((item) => (
-                  <Option key={item.value} value={item.value}>{item.label}</Option>
-                ))}
-              </Select>
-            </Form.Item>
-            <Form.Item label="Thông tin xuất" name="fields" rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 thông tin' }]}> 
-              <Checkbox.Group options={fieldOptions} />
-            </Form.Item>
-          </>
-        );
-      case 'customers':
-        return (
-          <>
-            <Form.Item label="Loại báo cáo" name="type">
-              <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
-            </Form.Item>
-            <Form.Item label="Chi tiêu từ" name="vipThreshold">
-              <InputNumber style={{ width: '100%' }} min={0} formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')} />
-            </Form.Item>
-            <Form.Item label="Thông tin xuất" name="fields" rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 thông tin' }]}> 
-              <Checkbox.Group options={fieldOptions} />
-            </Form.Item>
-          </>
-        );
-      case 'inventory':
-      case 'ingredients':
-        return (
-          <>
-            <Form.Item label="Loại báo cáo" name="type">
-              <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
-            </Form.Item>
-            {activeReport === 'ingredients' && (
-              <Form.Item label="Ngưỡng cảnh báo tồn kho" name="vipThreshold">
-                <InputNumber style={{ width: '100%' }} min={0} formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')} />
-              </Form.Item>
-            )}
-            <Form.Item label="Thông tin xuất" name="fields" rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 thông tin' }]}> 
-              <Checkbox.Group options={fieldOptions} />
-            </Form.Item>
-          </>
-        );
-      case 'recipes':
-        return (
-          <>
-            <Form.Item label="Loại báo cáo" name="type">
-              <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
-            </Form.Item>
-            <Form.Item label="Sản phẩm" name="product">
-              <Select showSearch optionFilterProp="children">
-                {productOptions.map((item) => (
-                  <Option key={item.value} value={item.value}>{item.label}</Option>
-                ))}
-              </Select>
-            </Form.Item>
-            <Form.Item label="Thông tin xuất" name="fields" rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 thông tin' }]}> 
-              <Checkbox.Group options={fieldOptions} />
-            </Form.Item>
-          </>
-        );
-      default:
-        return null;
-    }
+    return (
+      <>
+        <Form.Item label="Loại báo cáo" name="type">
+          <Radio.Group options={reportConfig?.radioOptions} optionType="button" buttonStyle="solid" />
+        </Form.Item>
+
+        {activeReport === 'orders' && (
+          <Form.Item
+            label={
+              <Space size={6}>
+                Bộ lọc — Trạng thái
+                <Tooltip title="Bỏ chọn hết nghĩa là lấy tất cả trạng thái. Riêng báo cáo 'Đơn hàng bị hủy' luôn chỉ lấy đơn đã hủy.">
+                  <QuestionCircleOutlined style={{ color: '#94a3b8' }} />
+                </Tooltip>
+              </Space>
+            }
+            name="filterStatus"
+          >
+            <Checkbox.Group options={reportConfig?.filters || []} />
+          </Form.Item>
+        )}
+
+        {activeReport === 'customers' && selectedType === 'vip' && (
+          <Form.Item
+            label={
+              <Space size={6}>
+                Khách VIP là khách chi tiêu từ
+                <Tooltip title="Tính trên tổng chi tiêu tích lũy của khách từ trước đến nay, không phải chi tiêu trong khoảng ngày đang chọn.">
+                  <QuestionCircleOutlined style={{ color: '#94a3b8' }} />
+                </Tooltip>
+              </Space>
+            }
+            name="vipThreshold"
+          >
+            <InputNumber
+              style={{ width: '100%' }}
+              min={0}
+              addonAfter="đ"
+              formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
+              parser={(value) => Number(`${value}`.replace(/,/g, '')) as any}
+            />
+          </Form.Item>
+        )}
+
+        <Form.Item
+          label="Thông tin xuất"
+          name="fields"
+          rules={[{ required: true, message: 'Vui lòng chọn tối thiểu 1 thông tin' }]}
+        >
+          <Checkbox.Group options={fieldOptions} />
+        </Form.Item>
+      </>
+    );
   };
 
   return (
@@ -779,7 +851,7 @@ function Reports() {
               hoverable
               onClick={() => openReportModal(item.key)}
               style={{ cursor: 'pointer', minHeight: 150 }}
-              bodyStyle={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}
+              styles={{ body: { display: 'flex', flexDirection: 'column', justifyContent: 'space-between' } }}
             >
               <div style={{ fontSize: 30, color: '#16a34a' }}>{item.icon}</div>
               <div>
@@ -805,36 +877,96 @@ function Reports() {
             type: reportConfig?.radioOptions?.[0]?.value,
             fields: activeReport ? getFieldOptions(activeReport, reportConfig?.radioOptions?.[0]?.value).map((field) => field.value) : [],
             filterStatus: ['completed', 'pending', 'canceled'],
-            category: 'all',
-            product: 'all',
             vipThreshold: 1000000,
-            format: 'excel',
           }}
           onValuesChange={handleFormValuesChange}
-          onFinish={handleExport}
+          onFinish={handlePreview}
         >
-          {['revenue', 'orders', 'inventory'].includes(activeReport ?? '') && (
-            <>
-              <Title level={5}>Khoảng thời gian</Title>
-              <Form.Item name="dateRange">
-                <RangePicker style={{ width: '100%' }} />
-              </Form.Item>
-            </>
+          {REPORTS_WITH_DATE_RANGE.includes(activeReport ?? '') && (
+            <Form.Item
+              label={
+                <Space size={6}>
+                  Khoảng thời gian
+                  <Tooltip title={DATE_RANGE_HINT[activeReport ?? '']}>
+                    <QuestionCircleOutlined style={{ color: '#94a3b8' }} />
+                  </Tooltip>
+                </Space>
+              }
+              name="dateRange"
+            >
+              <RangePicker style={{ width: '100%' }} format="DD/MM/YYYY" allowClear />
+            </Form.Item>
           )}
 
           {renderSpecificFields()}
 
-          <Form.Item label="Định dạng" name="format">
-            <Radio.Group options={[{ label: 'Excel', value: 'excel' }, { label: 'PDF', value: 'pdf', disabled: true }]} />
-          </Form.Item>
-
           <Form.Item>
             <Space style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
-              <Button onClick={() => setModalVisible(false)}>Huỷ</Button>
-              <Button type="primary" htmlType="submit" icon={<FileExcelOutlined />}>Xuất báo cáo</Button>
+              <Button onClick={() => setModalVisible(false)}>Đóng</Button>
+              <Button
+                type="primary"
+                htmlType="submit"
+                icon={<EyeOutlined />}
+                loading={loadingPreview}
+              >
+                {preview ? 'Xem lại' : 'Xem kết quả'}
+              </Button>
             </Space>
           </Form.Item>
         </Form>
+
+        {/* Xem trước trên màn hình rồi mới tải file: phần lớn lần dùng chỉ là để
+            liếc một con số, không đáng phải mở Excel. */}
+        {preview && (
+          <div style={{ borderTop: '1px solid #f0f0f0', paddingTop: 16 }}>
+            {preview.rows.length === 0 ? (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  <span>
+                    Không có dữ liệu khớp với lựa chọn này.
+                    <br />
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      Thử nới rộng khoảng ngày, hoặc bỏ bớt bộ lọc trạng thái.
+                    </Text>
+                  </span>
+                }
+              />
+            ) : (
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <Text type="secondary">
+                    {preview.rows.length} dòng
+                    {preview.params.startDate && ` · ${dayjs(preview.params.startDate).format('DD/MM/YYYY')} – ${dayjs(preview.params.endDate).format('DD/MM/YYYY')}`}
+                    {preview.rows.length > 20 && ' · đang xem 20 dòng đầu'}
+                  </Text>
+                  <Button
+                    type="primary"
+                    icon={<FileExcelOutlined />}
+                    onClick={handleDownload}
+                    loading={exporting}
+                  >
+                    Tải file Excel
+                  </Button>
+                </div>
+                <Table
+                  size="small"
+                  bordered
+                  rowKey={(_, index) => String(index)}
+                  pagination={false}
+                  scroll={{ x: 'max-content', y: 320 }}
+                  dataSource={preview.rows.slice(0, 20)}
+                  columns={preview.fields.map((field) => ({
+                    title: field.label,
+                    dataIndex: field.value,
+                    key: field.value,
+                    render: (value: any) => formatCell(value, field.value),
+                  }))}
+                />
+              </>
+            )}
+          </div>
+        )}
       </Modal>
     </div>
   );

@@ -9,17 +9,16 @@ import {
   ShopOutlined, // Tao import thêm cái icon Cửa hàng ở đây
   ClusterOutlined,
 } from "@ant-design/icons";
-import { useAuth } from "../contexts/AuthContext";
+import { useAuth, ALL_BRANCHES } from "../contexts/AuthContext";
 import useIsMobile from "../hooks/useIsMobile";
 import { branchAPI, Branch } from "../api/branchAPI";
 // theme removed
 
 const { Header: AntHeader } = Layout;
-const ALL_BRANCHES_VALUE = "all";
 
 export default function Header() {
   const navigate = useNavigate();
-  const { setToken, sidebarCollapsed, setSidebarCollapsed, mobileSidebarOpen, setMobileSidebarOpen } = useAuth();
+  const { setToken, sidebarCollapsed, setSidebarCollapsed, mobileSidebarOpen, setMobileSidebarOpen, selectedBranch, setSelectedBranch } = useAuth();
   const isMobile = useIsMobile();
   const sidebarIsOpen = isMobile ? mobileSidebarOpen : !sidebarCollapsed;
   const toggleSidebar = () => {
@@ -35,25 +34,18 @@ export default function Header() {
   // get to pick which branch's data they're viewing. Staff accounts are locked server-side
   // to their own branch_id regardless of what (if anything) is stored here.
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedBranch, setSelectedBranch] = useState<string>(
-    () => localStorage.getItem("selected_branch_id") || ALL_BRANCHES_VALUE
-  );
 
   useEffect(() => {
     if (user?.role !== 'admin') return;
     branchAPI.getAll().then(setBranches).catch(() => {});
   }, [user?.role]);
 
+  // Chỉ cập nhật state dùng chung; AuthContext tăng branchVersion và các trang
+  // tự tải lại dữ liệu của mình. Trước đây chỗ này gọi window.location.reload(),
+  // nghĩa là mỗi lần đổi chi nhánh người dùng phải ngồi nhìn màn hình trắng chờ
+  // toàn bộ ứng dụng khởi động lại (và chờ máy chủ thức dậy).
   const handleBranchChange = (value: string) => {
     setSelectedBranch(value);
-    if (value === ALL_BRANCHES_VALUE) {
-      localStorage.removeItem("selected_branch_id");
-    } else {
-      localStorage.setItem("selected_branch_id", value);
-    }
-    // Simplest way to make every page re-fetch under the new branch scope, rather than
-    // threading a "current branch" refresh signal through every page in the app.
-    window.location.reload();
   };
 
   const handleLogout = () => {
@@ -62,12 +54,15 @@ export default function Header() {
   };
 
   // Hàm xử lý khi bấm nút "Xem cửa hàng"
+  // Mỗi tài khoản admin ứng với một cửa hàng riêng, nên phải gài api_key của
+  // đúng shop đó vào link thì shop-frontend mới hiển thị đúng dữ liệu của shop này
+  // (thay vì luôn hiển thị chung một shop mặc định như trước).
   const handleViewShop = () => {
-    if (user && user.shop_id) {
-      // Mở sang web khách hàng đã deploy, tự động gài ID vào link
-      window.open(`https://bepmam-shop.vercel.app/?shop_id=${user.shop_id}`, '_blank');
+    const apiKey = user?.api_key || localStorage.getItem('api_key');
+    if (user && user.shop_id && apiKey) {
+      window.open(`https://bepmam-shop.vercel.app/?api_key=${apiKey}`, '_blank');
     } else {
-      message.error('Tài khoản này chưa được liên kết với cửa hàng nào!');
+      message.error('Không tìm thấy API key của cửa hàng. Vui lòng đăng nhập lại.');
     }
   };
 
@@ -110,7 +105,7 @@ export default function Header() {
             style={{ width: isMobile ? 120 : 200 }}
             popupMatchSelectWidth={false}
           >
-            <Select.Option value={ALL_BRANCHES_VALUE}>Tất cả chi nhánh</Select.Option>
+            <Select.Option value={ALL_BRANCHES}>Tất cả chi nhánh</Select.Option>
             {branches.map((b) => (
               <Select.Option key={b.id} value={String(b.id)}>{b.name}</Select.Option>
             ))}

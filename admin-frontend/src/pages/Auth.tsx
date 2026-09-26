@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Form, Input, Button, Checkbox, message, Spin } from "antd";
-import { UserOutlined, LockOutlined, MailOutlined, SafetyCertificateOutlined, ShopOutlined, CheckCircleFilled } from "@ant-design/icons";
+import { Form, Input, Button, message, Spin } from "antd";
+import { UserOutlined, LockOutlined, MailOutlined, SafetyCertificateOutlined, ShopOutlined, CheckCircleFilled, InfoCircleOutlined } from "@ant-design/icons";
 import authAPI from "../api/authAPI";
+import { describeApiError } from "../api/axiosClient";
 import { useAuth } from "../contexts/AuthContext";
 
 type TabKey = "login" | "register";
@@ -39,7 +40,16 @@ const Auth: React.FC = () => {
         navigate(from, { replace: true });
       }
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Email hoặc mật khẩu bị sai");
+      // Chỉ khi máy chủ THẬT SỰ từ chối (401) mới nói là sai tài khoản.
+      // Trước đây mọi lỗi đều báo "Email hoặc mật khẩu bị sai", kể cả khi máy chủ
+      // đang ngủ dậy - người dùng gõ lại mật khẩu đúng năm lần rồi tưởng mất
+      // tài khoản, trong khi thứ họ cần chỉ là đợi thêm 30 giây.
+      const friendly = describeApiError(err, "Đăng nhập thất bại, vui lòng thử lại.");
+      if (friendly.kind === "auth") {
+        message.error(describeApiError(err, "Email hoặc mật khẩu không đúng.").message, 6);
+      } else {
+        message.error(friendly.message, friendly.retryable ? 6 : 3);
+      }
     } finally {
       setLoginLoading(false);
     }
@@ -75,7 +85,8 @@ const Auth: React.FC = () => {
         navigate(from, { replace: true });
       }
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Đăng ký thất bại");
+      const friendly = describeApiError(err, "Đăng ký thất bại, vui lòng thử lại.");
+      message.error(friendly.message, friendly.retryable ? 6 : 3);
     } finally {
       setRegisterLoading(false);
     }
@@ -212,10 +223,13 @@ const Auth: React.FC = () => {
                     />
                   </Form.Item>
 
-                  <div className="flex items-center mb-8 px-1">
-                    <Form.Item name="remember" valuePropName="checked" noStyle>
-                      <Checkbox className="text-gray-500 text-[13px] font-medium">Nhớ thiết bị này</Checkbox>
-                    </Form.Item>
+                  {/* Chỗ này trước là checkbox "Nhớ thiết bị này" - không đoạn mã
+                      nào đọc tới giá trị đó, nên nó chỉ là một nút bấm vào không
+                      có tác dụng. Thay bằng ghi chú giải thích vì sao lần đăng
+                      nhập đầu trong ngày lại chậm, đúng thứ người dùng thắc mắc. */}
+                  <div className="flex items-start gap-2 mb-8 px-1 text-[12px] text-gray-400 leading-relaxed">
+                    <InfoCircleOutlined className="mt-[3px]" />
+                    <span>Lần đăng nhập đầu tiên trong ngày có thể mất khoảng 30 giây vì máy chủ cần khởi động. Hãy đợi, đừng bấm lại nhiều lần.</span>
                   </div>
 
                   <Form.Item className="mb-0">

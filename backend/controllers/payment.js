@@ -4,6 +4,7 @@ const db = require('../config/db');
 const { getIo } = require('../utils/socket');
 const { priceOrderItems } = require('../utils/orderPricing');
 const { validateAndApplyPromotion } = require('../utils/promotions');
+const { sendToShop } = require('../utils/webPush');
 require('dotenv').config();
 
 const SEPAY_SECRET = process.env.SEPAY_SECRET;
@@ -267,6 +268,17 @@ exports.createSepayOrder = async (req, res, next) => {
       if (io) {
         io.emit('new-order', { ...newOrder, order_items: insertedItems });
       }
+
+      // Thông báo đẩy chạy SONG SONG với socket, không thay thế nó:
+      // - socket: cập nhật tức thời cho tab đang mở.
+      // - push: báo được cả khi đã đóng tab, kể cả trên điện thoại đã cài ứng dụng.
+      // Không await để việc tạo đơn không phải chờ dịch vụ đẩy của bên thứ ba.
+      sendToShop(newOrder.shop_id, {
+        title: 'Đơn hàng mới',
+        body: `${newOrder.order_code || `#${newOrder.id}`} · ${Number(newOrder.total_price || 0).toLocaleString('vi-VN')}\u20ab`,
+        url: '/orders',
+        tag: `order-${newOrder.id}`,
+      }, { branchId: newOrder.branch_id }).catch(() => {});
 
       const sepayData = generateSepayQr();
       const qrUrl = `${sepayData.qrUrl}&amount=${encodeURIComponent(amount)}&info=${encodeURIComponent(order_code)}&des=${encodeURIComponent(order_code)}&addInfo=${encodeURIComponent(order_code)}`;

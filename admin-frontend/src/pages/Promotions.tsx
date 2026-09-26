@@ -5,6 +5,9 @@ import dayjs from "dayjs";
 import { promotionAPI } from "../api/promotionAPI";
 import { Promotion } from "../types/Promotion";
 import { getPromotionStatus } from "../utils/promotionStatus";
+import { useAuth } from "../contexts/AuthContext";
+import useCurrentUser from "../hooks/useCurrentUser";
+import { describeApiError } from "../api/axiosClient";
 
 const emptyFormDefaults = {
   discount_type: "percentage" as const,
@@ -13,6 +16,7 @@ const emptyFormDefaults = {
 };
 
 const Promotions = () => {
+  const { isStaff } = useCurrentUser();
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
@@ -34,15 +38,20 @@ const Promotions = () => {
       setPromotions(data);
     } catch (err: any) {
       console.error(err);
-      message.error(err?.response?.data?.error || err?.response?.data?.message || "Lỗi khi lấy danh sách khuyến mại, vui lòng thử tải lại trang.");
+      message.error(describeApiError(err, "Lỗi khi lấy danh sách khuyến mại, vui lòng thử tải lại trang.").message, 6);
     } finally {
       setLoading(false);
     }
   };
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
   useEffect(() => {
     fetchPromotions();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchVersion]);
 
   const displayedPromotions = useMemo(() => {
     return promotions.filter((p) => {
@@ -78,7 +87,7 @@ const Promotions = () => {
       message.success(promo.is_active ? "Đã tắt khuyến mại" : "Đã bật khuyến mại");
       fetchPromotions();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi cập nhật trạng thái");
+      message.error(describeApiError(err, "Lỗi khi cập nhật trạng thái").message, 6);
     }
   };
 
@@ -100,7 +109,7 @@ const Promotions = () => {
       setFormOpen(false);
       fetchPromotions();
     } catch (err: any) {
-      message.error(err?.response?.data?.error || "Lỗi khi lưu khuyến mại");
+      message.error(describeApiError(err, "Lỗi khi lưu khuyến mại").message, 6);
     }
   };
 
@@ -166,32 +175,44 @@ const Promotions = () => {
       render: (_: any, promo: Promotion) => (
         <Space>
           <Button type="link" icon={<EyeOutlined />} onClick={() => setDetail(promo)}>Xem</Button>
-          <Button type="link" icon={<EditOutlined />} onClick={() => openEditForm(promo)}>Sửa</Button>
-          <Popconfirm
-            title={promo.is_active ? "Tắt khuyến mại này?" : "Bật lại khuyến mại này?"}
-            onConfirm={() => handleToggle(promo)}
-          >
-            <Switch checked={promo.is_active} size="small" />
-          </Popconfirm>
+          {/* Nhân viên áp mã cho khách khi tạo đơn, nhưng không tạo/sửa/bật-tắt
+              mã - đó là quyết định kinh doanh của chủ quán. Chỉ hiện trạng thái. */}
+          {isStaff ? (
+            <Tag color={promo.is_active ? "success" : "default"} bordered={false}>
+              {promo.is_active ? "Đang bật" : "Đang tắt"}
+            </Tag>
+          ) : (
+            <>
+              <Button type="link" icon={<EditOutlined />} onClick={() => openEditForm(promo)}>Sửa</Button>
+              <Popconfirm
+                title={promo.is_active ? "Tắt khuyến mại này?" : "Bật lại khuyến mại này?"}
+                onConfirm={() => handleToggle(promo)}
+              >
+                <Switch checked={promo.is_active} size="small" />
+              </Popconfirm>
+            </>
+          )}
         </Space>
       ),
     },
   ];
 
   return (
-    <Card bordered={false} style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
+    <Card variant="borderless" style={{ borderRadius: 20, boxShadow: "0 4px 20px rgba(0,0,0,0.06)" }}>
       <div style={{ display: "flex", flexWrap: "wrap", rowGap: 12, justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <h2 style={{ fontSize: 24, fontWeight: "bold", color: "#111", margin: 0 }}>Quản lý khuyến mại</h2>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={fetchPromotions}>Tải lại</Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={openCreateForm}
-            style={{ background: "#22aa44", borderColor: "#22aa44", borderRadius: 10, fontWeight: 600 }}
-          >
-            Thêm khuyến mại
-          </Button>
+          {!isStaff && (
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={openCreateForm}
+              style={{ background: "#22aa44", borderColor: "#22aa44", borderRadius: 10, fontWeight: 600 }}
+            >
+              Thêm khuyến mại
+            </Button>
+          )}
         </Space>
       </div>
 
@@ -219,7 +240,9 @@ const Promotions = () => {
         loading={loading}
         pagination={{ pageSize: 10, showSizeChanger: false }}
         bordered={false}
-      />
+      
+        scroll={{ x: 'max-content' }}
+        />
 
       {/* Create / Edit modal */}
       <Modal
@@ -280,7 +303,7 @@ const Promotions = () => {
             <InputNumber min={1} style={{ width: "100%" }} placeholder="Không giới hạn nếu để trống" />
           </Form.Item>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
             <Form.Item label="Ngày bắt đầu" name="start_at" rules={[{ required: true, message: "Vui lòng chọn ngày bắt đầu" }]}>
               <DatePicker showTime format="YYYY-MM-DD HH:mm" style={{ width: "100%" }} />
             </Form.Item>

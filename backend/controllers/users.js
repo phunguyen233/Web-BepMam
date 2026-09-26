@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { logActivity } = require('../utils/activityLog');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { generateApiKey } = require('../utils/apiKeyGenerator');
@@ -325,6 +326,14 @@ exports.login = async (req, res, next) => {
       { expiresIn: '7d' }
     );
 
+    // Mỗi shop có một api_key riêng - trả về kèm theo để admin-frontend dùng
+    // cho nút "Xem cửa hàng" (mở đúng shop-frontend của tài khoản đó).
+    let shopApiKey = null;
+    if (resolvedShopId) {
+      const shopResult = await db.query('SELECT api_key FROM shops WHERE id = $1', [resolvedShopId]);
+      shopApiKey = shopResult.rows[0]?.api_key || null;
+    }
+
     res.json({
       message: 'Login successful',
       user: {
@@ -334,7 +343,8 @@ exports.login = async (req, res, next) => {
         role: user.role,
         shop_id: user.shop_id,
         branch_id: user.branch_id || null,
-        created_at: user.created_at
+        created_at: user.created_at,
+        api_key: shopApiKey
       },
       token
     });
@@ -468,6 +478,15 @@ exports.getCurrentShopApiKey = async (req, res, next) => {
       return res.status(404).json({ error: 'Không tìm thấy cửa hàng' });
     }
 
+    // Tạo lại API key làm web bán hàng ngoài mất kết nối tức thì - đúng loại
+    // thao tác mà sau này người ta sẽ cần tra "ai làm, lúc nào".
+    await logActivity({ req }, {
+      action: 'shop.regenerate_api_key',
+      entity_type: 'shop',
+      entity_id: user.shop_id,
+      entity_label: result.rows[0].name,
+    });
+
     res.json(result.rows[0]);
   } catch (error) {
     next(error);
@@ -478,9 +497,17 @@ exports.getCurrentShopApiKey = async (req, res, next) => {
 exports.regenerateApiKey = async (req, res, next) => {
   try {
     const { user } = req;
-    
+
     if (!user || !user.shop_id) {
       return res.status(404).json({ error: 'Người dùng chưa có cửa hàng' });
+    }
+
+    // Kiểm tra lại vai trò ngay tại đây, không chỉ dựa vào middleware ở route.
+    // Đổi API key làm web bán hàng ngoài mất kết nối tức thì, nên đây là chỗ
+    // đáng để chịu một lần kiểm tra thừa: nếu sau này ai đó gắn lại route với
+    // middleware nhẹ hơn, lớp chặn này vẫn còn.
+    if (user.role !== 'admin' && user.role !== 'superadmin') {
+      return res.status(403).json({ error: 'Chỉ chủ cửa hàng mới được tạo lại API key' });
     }
 
     const newApiKey = generateApiKey();
@@ -666,7 +693,17 @@ exports.deleteStaff = async (req, res, next) => {
       return res.status(403).json({ error: 'Không thể xóa tài khoản quản trị viên hoặc superadmin' });
     }
 
-    const result = await db.query('DELETE FROM users WHERE id = $1 RETURNING id', [id]);
+    await db.query('DELETE FROM users WHERE id = $1 RETURNING id', [id]);
+
+    await logActivity({ req }, {
+      action: 'staff.delete',
+      entity_type: 'user',
+      entity_id: Number(id),
+      entity_label: targetUser.name || targetUser.email,
+      branch_id: targetUser.branch_id,
+      detail: { role: targetUser.role, email: targetUser.email },
+    });
+
     res.json({ message: 'User deleted successfully' });
   } catch (error) {
     next(error);

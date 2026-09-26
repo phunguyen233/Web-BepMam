@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Card, Alert, Button, message, Spin, Typography, Space, Modal, Form, Input } from "antd";
-import { CopyOutlined, ReloadOutlined, CheckCircleOutlined, EditOutlined } from "@ant-design/icons";
+import { CopyOutlined, ReloadOutlined, CheckCircleOutlined, EditOutlined, ExclamationCircleOutlined } from "@ant-design/icons";
 import axiosClient from "../api/axiosClient";
 import { shopsAPI } from "../api/shopsAPI";
+import { describeApiError } from "../api/axiosClient";
 
 const { Title, Text } = Typography;
 
@@ -20,6 +21,7 @@ const ApiKey: React.FC = () => {
   const [copySuccess, setCopySuccess] = useState(false);
   const [showEditForm, setShowEditForm] = useState(false);
   const [savingShop, setSavingShop] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
   const [form] = Form.useForm();
 
   useEffect(() => {
@@ -32,7 +34,7 @@ const ApiKey: React.FC = () => {
       const res = await axiosClient.get("/users/current-shop");
       setShopInfo(res.data);
     } catch (error: any) {
-      message.error(error.response?.data?.error || "Không thể lấy thông tin API key");
+      message.error(describeApiError(error, "Không thể lấy thông tin API key").message, 6);
     } finally {
       setLoading(false);
     }
@@ -56,7 +58,7 @@ const ApiKey: React.FC = () => {
       message.success("Đã cập nhật thông tin shop!");
       setShowEditForm(false);
     } catch (error: any) {
-      message.error(error?.response?.data?.error || "Không thể cập nhật thông tin shop");
+      message.error(describeApiError(error, "Không thể cập nhật thông tin shop").message, 6);
     } finally {
       setSavingShop(false);
     }
@@ -64,12 +66,56 @@ const ApiKey: React.FC = () => {
 
   const regenerateApiKey = async () => {
     try {
+      setRegenerating(true);
       const res = await axiosClient.put("/users/current-shop/regenerate-key");
       setShopInfo(res.data);
-      message.success("Đã tạo API key mới!");
+      // Header và các chỗ khác đọc api_key từ localStorage - không đồng bộ lại
+      // thì nút "Xem cửa hàng" sẽ mở link bằng key cũ đã chết.
+      try {
+        localStorage.setItem("api_key", res.data.api_key);
+        const raw = localStorage.getItem("user");
+        if (raw) {
+          const user = JSON.parse(raw);
+          localStorage.setItem("user", JSON.stringify({ ...user, api_key: res.data.api_key }));
+        }
+      } catch {}
+      message.success("Đã tạo API key mới. Hãy cập nhật key này ở mọi nơi đang dùng.");
     } catch (error: any) {
-      message.error(error.response?.data?.error || "Không thể tạo API key mới");
+      message.error(describeApiError(error, "Không thể tạo API key mới. Vui lòng thử lại.").message, 6);
+    } finally {
+      setRegenerating(false);
     }
+  };
+
+  // API key là "chìa khóa" của web bán hàng: đổi nó là storefront đang chạy mất
+  // kết nối ngay lập tức, khách đang đặt hàng thì trắng trang. Không có đường lùi
+  // vì key cũ bị ghi đè, nên bắt buộc phải hỏi lại trước khi làm.
+  const confirmRegenerate = () => {
+    Modal.confirm({
+      title: "Tạo lại API key?",
+      icon: <ExclamationCircleOutlined style={{ color: "#ef4444" }} />,
+      width: 520,
+      content: (
+        <div style={{ fontSize: 14, lineHeight: 1.7 }}>
+          <div style={{ padding: "10px 12px", background: "#fef2f2", borderRadius: 8, color: "#991b1b" }}>
+            Web bán hàng đang chạy sẽ <strong>ngừng hoạt động ngay lập tức</strong> cho tới khi bạn
+            cập nhật key mới. Khách đang mở trang đặt hàng sẽ gặp lỗi.
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <strong>Chỉ nên làm khi:</strong> key cũ bị lộ ra ngoài, hoặc bạn nghi ngờ có người lạ
+            đang dùng key của cửa hàng.
+          </div>
+          <div style={{ marginTop: 10, color: "#475569" }}>
+            Sau khi tạo lại, hãy sao chép key mới và dán vào mọi nơi đang dùng (cấu hình web bán
+            hàng, ứng dụng, tích hợp của bên thứ ba). Key cũ sẽ không dùng được nữa.
+          </div>
+        </div>
+      ),
+      okText: "Tôi hiểu, tạo key mới",
+      okButtonProps: { danger: true },
+      cancelText: "Không, giữ key hiện tại",
+      onOk: regenerateApiKey,
+    });
   };
 
   if (loading) {
@@ -195,7 +241,8 @@ const ApiKey: React.FC = () => {
             type="primary" 
             danger 
             icon={<ReloadOutlined />} 
-            onClick={regenerateApiKey}
+            onClick={confirmRegenerate}
+            loading={regenerating}
           >
             Tạo key mới
           </Button>

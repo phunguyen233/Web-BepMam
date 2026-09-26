@@ -93,34 +93,149 @@ const getConversionFactorSync = (unitsById, fromUnitId, toUnitId) => {
 // signal for the order-creation product picker (not a hard reservation; the real check with
 // the actual order quantity still happens at "Xác nhận xử lý"). Variants with no recipe are
 // omitted from the result (nothing to warn about).
-const computeStockSufficiencyForAllVariants = async (client, shop_id) => {
-  const [rowsResult, unitsResult] = await Promise.all([
+// Tình trạng nguyên liệu của TỪNG biến thể, phục vụ ô chọn món khi lên đơn.
+//
+// Bản cũ chỉ trả về true/false và có hai điểm mù khiến người dùng bị đánh lừa:
+//
+//   1. Bỏ qua TÚI ĐÓNG GÓI SẴN. Khi lên đơn, hệ thống lấy từ túi có sẵn trước rồi
+//      mới trừ nguyên liệu thô. Một món còn 10 túi nhưng hết nguyên liệu vẫn bán
+//      được bình thường, thế mà bị báo "hết nguyên liệu".
+//   2. Món CHƯA CÓ CÔNG THỨC không xuất hiện trong kết quả, nên giao diện không
+//      phân biệt được "đủ nguyên liệu" với "không biết vì chưa khai báo".
+//
+// Trả về cho mỗi biến thể:
+//   status            'ok' | 'low' | 'out' | 'no_recipe'
+//   max_quantity      làm được tối đa bao nhiêu phần (túi sẵn + pha từ nguyên liệu)
+//   packaged_available số túi đã đóng gói sẵn
+//   shortages         danh sách nguyên liệu không đủ, kèm cần bao nhiêu / còn bao nhiêu
+const computeVariantStockStatus = async (client, shop_id) => {
+  const [recipeRows, unitsResult, variantsResult, batchesResult] = await Promise.all([
     client.query(
       `SELECT r.product_variant_id, ri.quantity AS recipe_quantity, ri.unit_id AS recipe_unit_id,
-              i.stock_quantity, i.unit_id AS ingredient_unit_id
+              i.id AS ingredient_id, i.name AS ingredient_name,
+              i.stock_quantity, i.unit_id AS ingredient_unit_id,
+              iu.symbol AS ingredient_unit_symbol
        FROM recipes r
        JOIN recipe_ingredients ri ON ri.recipe_id = r.id
        JOIN ingredients i ON i.id = ri.ingredient_id
        JOIN product_variants pv ON pv.id = r.product_variant_id
        JOIN products p ON p.id = pv.product_id
+       LEFT JOIN units iu ON iu.id = i.unit_id
        WHERE p.shop_id = $1`,
       [shop_id]
     ),
-    client.query('SELECT id, base_unit_id, conversion_factor, type FROM units'),
+    client.query('SELECT id, base_unit_id, conversion_factor, type, symbol FROM units'),
+    client.query(
+      `SELECT pv.id FROM product_variants pv
+       JOIN products p ON p.id = pv.product_id
+       WHERE p.shop_id = $1`,
+      [shop_id]
+    ),
+    // Túi đóng gói sẵn - nguồn được dùng TRƯỚC khi đụng tới nguyên liệu thô.
+    client.query(
+      `SELECT product_variant_id, COALESCE(SUM(remaining_quantity), 0)::numeric AS available
+       FROM packaging_batches
+       WHERE shop_id = $1 AND status = 'active' AND remaining_quantity > 0
+       GROUP BY product_variant_id`,
+      [shop_id]
+    ),
   ]);
 
   const unitsById = {};
   for (const u of unitsResult.rows) unitsById[u.id] = u;
 
-  const sufficiency = {};
-  for (const row of rowsResult.rows) {
-    if (!(row.product_variant_id in sufficiency)) sufficiency[row.product_variant_id] = true;
-    const factor = getConversionFactorSync(unitsById, row.recipe_unit_id, row.ingredient_unit_id);
-    // An unconvertible unit pairing would fail at allocation time too - flag it the same way.
-    const needed = factor === null ? Infinity : Number(row.recipe_quantity) * factor;
-    if (Number(row.stock_quantity) < needed) {
-      sufficiency[row.product_variant_id] = false;
+  const packagedByVariant = {};
+  for (const row of batchesResult.rows) {
+    packagedByVariant[row.product_variant_id] = Number(row.available);
+  }
+
+  // Gom nguyên liệu theo biến thể
+  const byVariant = {};
+  for (const row of recipeRows.rows) {
+    if (!byVariant[row.product_variant_id]) byVariant[row.product_variant_id] = [];
+    byVariant[row.product_variant_id].push(row);
+  }
+
+  const result = {};
+  for (const variant of variantsResult.rows) {
+    const variantId = variant.id;
+    const packaged = packagedByVariant[variantId] || 0;
+    const ingredients = byVariant[variantId];
+
+    if (!ingredients || ingredients.length === 0) {
+      // Chưa khai báo công thức: bán vẫn được nhưng KHÔNG trừ kho và giá vốn ghi 0.
+      // Phải nói thẳng ra thay vì im lặng coi như đủ hàng.
+      result[variantId] = {
+        status: 'no_recipe',
+        max_quantity: null,
+        packaged_available: packaged,
+        shortages: [],
+      };
+      continue;
     }
+
+    // Số phần pha được từ nguyên liệu thô = nút thắt cổ chai trong các nguyên liệu.
+    let makeable = Infinity;
+    const shortages = [];
+
+    for (const row of ingredients) {
+      const factor = getConversionFactorSync(unitsById, row.recipe_unit_id, row.ingredient_unit_id);
+      // Đơn vị không quy đổi được thì lúc trừ kho cũng sẽ lỗi - coi như không làm được.
+      const neededPerUnit = factor === null ? Infinity : Number(row.recipe_quantity) * factor;
+      const stock = Number(row.stock_quantity) || 0;
+
+      if (!isFinite(neededPerUnit) || neededPerUnit <= 0) {
+        if (!isFinite(neededPerUnit)) {
+          makeable = 0;
+          shortages.push({
+            ingredient_id: row.ingredient_id,
+            ingredient_name: row.ingredient_name,
+            needed: null,
+            available: stock,
+            unit: row.ingredient_unit_symbol || '',
+            reason: 'Đơn vị trong công thức không quy đổi được sang đơn vị của nguyên liệu',
+          });
+        }
+        continue;
+      }
+
+      const canMake = Math.floor(stock / neededPerUnit);
+      if (canMake < makeable) makeable = canMake;
+
+      if (stock < neededPerUnit) {
+        shortages.push({
+          ingredient_id: row.ingredient_id,
+          ingredient_name: row.ingredient_name,
+          needed: Number(neededPerUnit.toFixed(4)),
+          available: Number(stock.toFixed(4)),
+          unit: row.ingredient_unit_symbol || '',
+        });
+      }
+    }
+
+    if (!isFinite(makeable)) makeable = 0;
+    const total = packaged + makeable;
+
+    result[variantId] = {
+      // 'low' để giao diện nhắc nhẹ khi sắp hết, trước khi thành 'out' và không bán được nữa.
+      status: total <= 0 ? 'out' : (total <= 5 ? 'low' : 'ok'),
+      max_quantity: total,
+      packaged_available: packaged,
+      // Còn túi sẵn thì vẫn bán được - không cần dọa người dùng bằng danh sách thiếu.
+      shortages: total > 0 && packaged > 0 && makeable <= 0 ? [] : shortages,
+    };
+  }
+
+  return result;
+};
+
+// Giữ lại dạng true/false cho những chỗ chỉ cần biết "bán được hay không".
+const computeStockSufficiencyForAllVariants = async (client, shop_id) => {
+  const status = await computeVariantStockStatus(client, shop_id);
+  const sufficiency = {};
+  for (const [variantId, info] of Object.entries(status)) {
+    if (info.status === 'no_recipe') continue;
+    sufficiency[variantId] = info.status !== 'out';
   }
   return sufficiency;
 };
@@ -220,7 +335,16 @@ const consumeRecipeIngredients = async (client, { product_variant_id, quantity, 
   const plan = await computeBatchIngredientPlan(client, { product_variant_id, shop_id, quantity });
 
   if (!plan.hasRecipe) {
-    return { cost: 0, insufficient: [], consumptions: [] };
+    // Biến thể CHƯA có công thức: không có gì để trừ kho, và giá vốn bằng 0.
+    //
+    // Trước đây chỗ này lặng lẽ trả về 0 và mọi thứ đi tiếp như bình thường -
+    // đơn vẫn chốt được, nhưng tồn kho KHÔNG hề giảm và lợi nhuận bị thổi lên
+    // đúng bằng phần giá vốn lẽ ra phải trừ. Không ai biết cho tới khi kiểm kho
+    // thấy lệch.
+    //
+    // Vẫn không chặn đơn (chặn thì quán không bán được hàng), nhưng phải BÁO RA
+    // để bên gọi cảnh báo người dùng và chủ quán biết đường bổ sung công thức.
+    return { cost: 0, insufficient: [], consumptions: [], missingRecipe: true };
   }
 
   let ingredientCost = 0;
@@ -368,17 +492,17 @@ const allocateInventoryForOrderItem = async (client, { product_variant_id, quant
   }
 
   if (stillNeeded <= 0) {
-    return { cost_price: Math.round(bagCost) };
+    return { cost_price: Math.round(bagCost), missingRecipe: false };
   }
 
-  const { cost: ingredientCost } = await consumeRecipeIngredients(client, {
+  const { cost: ingredientCost, missingRecipe } = await consumeRecipeIngredients(client, {
     product_variant_id, quantity: stillNeeded, shop_id, branch_id, order_id, order_code,
   });
 
   // order_items.cost_price is an INTEGER column (VND has no sub-unit), but avg_price/
   // conversion factors are FLOAT, so the raw sum is almost always fractional - round here,
   // the single place every caller's cost_price ultimately comes from.
-  return { cost_price: Math.round(bagCost + ingredientCost) };
+  return { cost_price: Math.round(bagCost + ingredientCost), missingRecipe: !!missingRecipe };
 };
 
 // Deducts the packaging materials (vật tư - cups, boxes, bags, ...) a product variant's
@@ -459,6 +583,7 @@ module.exports = {
   getConversionFactor,
   computeBatchIngredientPlan,
   computeStockSufficiencyForAllVariants,
+  computeVariantStockStatus,
   consumeRecipeIngredients,
   allocateInventoryForOrderItem,
   consumeProductPackagingMaterials,

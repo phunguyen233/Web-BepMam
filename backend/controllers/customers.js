@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getEffectiveBranchId, resolveBranchForWrite } = require('../utils/branchScope');
+const { wantsPaging, parsePaging, withPaging, stripTotal } = require('../utils/pagination');
 
 exports.getAllCustomers = async (req, res, next) => {
   try {
@@ -13,14 +14,33 @@ exports.getAllCustomers = async (req, res, next) => {
       filters.push(`c.branch_id = $${values.length}`);
     }
 
-    const result = await db.query(
-      `SELECT c.*, u.name AS user_name, u.email AS user_email
-       FROM customers c
-       LEFT JOIN users u ON c.user_id = u.id
-       WHERE ${filters.join(' AND ')}
-       ORDER BY c.id`,
-      values
-    );
+    // Tìm theo tên hoặc số điện thoại, làm ở server để không phải tải toàn bộ
+    // danh sách khách về trình duyệt chỉ để lọc bằng JavaScript.
+    const search = String(req.query.q || '').trim();
+    if (search) {
+      values.push(`%${search}%`);
+      filters.push(`(c.name ILIKE $${values.length} OR c.phone ILIKE $${values.length} OR c.customer_code ILIKE $${values.length})`);
+    }
+
+    const paging = wantsPaging(req) ? parsePaging(req) : null;
+    const baseQuery = `
+      SELECT c.*, u.name AS user_name, u.email AS user_email${paging ? ', COUNT(*) OVER()::INT AS total_count' : ''}
+      FROM customers c
+      LEFT JOIN users u ON c.user_id = u.id
+      WHERE ${filters.join(' AND ')}
+      ORDER BY c.id`;
+
+    const { sql, values: queryValues } = paging
+      ? withPaging(baseQuery, values, paging)
+      : { sql: baseQuery, values };
+
+    const result = await db.query(sql, queryValues);
+
+    if (paging) {
+      const { total, rows } = stripTotal(result.rows);
+      return res.json({ data: rows, total, page: paging.page, limit: paging.limit });
+    }
+
     res.json(result.rows);
   } catch (error) {
     next(error);

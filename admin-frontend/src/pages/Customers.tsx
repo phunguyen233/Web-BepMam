@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Table, Button, Modal, Form, Input, Space, message, Tag } from "antd";
 import { EditOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, HistoryOutlined } from "@ant-design/icons";
 import { customerAPI, Customer } from "../api/customerAPI";
 import { orderAPI, Order } from "../api/orderAPI";
+import { useAuth } from "../contexts/AuthContext";
+import { describeApiError } from "../api/axiosClient";
 
 const STATUS_LABELS: Record<string, { text: string; color: string }> = {
   pending: { text: "Đang chờ", color: "gold" },
@@ -15,6 +17,12 @@ const Customers: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  // Từ khoá đã "hãm" lại - gọi API theo từng phím gõ là hàng chục lượt truy vấn vô ích.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [totalCount, setTotalCount] = useState(0);
+  const [ordersLoading, setOrdersLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formData, setFormData] = useState<Customer>({
@@ -24,31 +32,75 @@ const Customers: React.FC = () => {
   });
   const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
 
-  // Lấy danh sách khách hàng
-  const fetchCustomers = async () => {
+  // Chỉ tải về đúng trang đang xem, tìm kiếm làm ở server.
+  //
+  // Bản cũ tải TOÀN BỘ khách hàng VÀ toàn bộ đơn hàng của cửa hàng ngay khi mở
+  // trang - chỉ để phục vụ một hộp thoại lịch sử mua hàng mà phần lớn thời gian
+  // không ai mở. Giờ đơn hàng được lấy riêng khi thật sự cần (xem openHistory).
+  const fetchCustomers = useCallback(async () => {
     try {
       setLoading(true);
-      const [customersData, ordersData] = await Promise.all([
-        customerAPI.getAll(),
-        orderAPI.getAll().catch(() => []),
-      ]);
-      setCustomers(customersData);
-      setOrders(ordersData || []);
+      const result = await customerAPI.getPage({
+        page,
+        limit: pageSize,
+        q: debouncedSearch || undefined,
+      });
+      setCustomers(result.data);
+      setTotalCount(result.total);
     } catch (error: any) {
       console.error("Lỗi khi lấy khách hàng:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lấy danh sách khách hàng, vui lòng thử tải lại trang.");
+      message.error(describeApiError(error, "Không lấy được danh sách khách hàng.").message, 6);
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, pageSize, debouncedSearch]);
 
   const handleReloadPage = async () => {
     await fetchCustomers();
   };
 
+  // Đổi chi nhánh trên Header sẽ tăng branchVersion, kéo theo lần fetch lại
+  // dữ liệu của trang này - thay cho việc nạp lại toàn bộ ứng dụng như trước.
+  const { branchVersion } = useAuth();
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Đổi từ khoá thì quay về trang 1, nếu không đang ở trang 5 rồi tìm sẽ thấy
+  // bảng trống dù kết quả có dữ liệu.
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, branchVersion]);
+
   useEffect(() => {
     fetchCustomers();
-  }, []);
+  }, [fetchCustomers, branchVersion]);
+
+  // Lịch sử mua hàng chỉ tải khi người dùng thật sự mở hộp thoại của một khách,
+  // và chỉ tải đơn của đúng khách đó.
+  useEffect(() => {
+    if (!historyCustomer?.id) {
+      setOrders([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        setOrdersLoading(true);
+        const result = await orderAPI.getPage({ page: 1, limit: 100, q: historyCustomer.name || '' });
+        if (!cancelled) {
+          setOrders(result.data.filter(o => o.customer_id === historyCustomer.id));
+        }
+      } catch (error: any) {
+        if (!cancelled) message.error(describeApiError(error, "Không lấy được lịch sử mua hàng.").message, 6);
+      } finally {
+        if (!cancelled) setOrdersLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [historyCustomer]);
 
   // Mở form thêm khách hàng
   const handleAddClick = () => {
@@ -76,7 +128,7 @@ const Customers: React.FC = () => {
       fetchCustomers();
     } catch (error: any) {
       console.error("Lỗi khi xóa khách hàng:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi xóa khách hàng, vui lòng thử lại.");
+      message.error(describeApiError(error, "Lỗi khi xóa khách hàng, vui lòng thử lại.").message, 6);
     }
   };
 
@@ -130,21 +182,12 @@ const Customers: React.FC = () => {
       fetchCustomers();
     } catch (error: any) {
       console.error("Lỗi:", error);
-      message.error(error?.response?.data?.error || error?.response?.data?.message || "Lỗi khi lưu khách hàng, vui lòng thử lại.");
+      message.error(describeApiError(error, "Lỗi khi lưu khách hàng, vui lòng thử lại.").message, 6);
     }
   };
 
-  // Lọc khách hàng theo tìm kiếm (tên hoặc mã hoặc số điện thoại)
-  const filteredCustomers = customers.filter((c) => {
-    const q = (searchTerm || "").trim().toLowerCase();
-    if (!q) return true;
-    return (
-      (c.name || "").toLowerCase().includes(q) ||
-      (c.customer_code || "").toLowerCase().includes(q) ||
-      (c.phone || "").toLowerCase().includes(q) ||
-      (c.address || "").toLowerCase().includes(q)
-    );
-  });
+  // Server đã lọc sẵn theo từ khoá (tên, mã khách, số điện thoại).
+  const filteredCustomers = customers;
 
   const columns = [
     {
@@ -218,7 +261,7 @@ const Customers: React.FC = () => {
   ];
 
   const customerOrders = historyCustomer
-    ? orders.filter(o => o.customer_id === historyCustomer.id).sort((a, b) => new Date(b.created_at || '').getTime() - new Date(a.created_at || '').getTime())
+    ? [...orders].sort((a, b) => new Date(b.created_at || '').getTime() - new Date(a.created_at || '').getTime())
     : [];
 
   return (
@@ -253,7 +296,22 @@ const Customers: React.FC = () => {
         dataSource={filteredCustomers}
         rowKey="id"
         loading={loading}
-        pagination={{ pageSize: 10 }}
+        pagination={{
+          current: page,
+          pageSize,
+          total: totalCount,
+          showSizeChanger: true,
+          pageSizeOptions: [20, 50, 100],
+          showTotal: (total, range) => `${range[0]}–${range[1]} trên tổng ${total} khách`,
+          onChange: (nextPage, nextSize) => {
+            setPage(nextPage);
+            if (nextSize !== pageSize) setPageSize(nextSize);
+          },
+        }}
+        locale={{ emptyText: debouncedSearch
+          ? 'Không có khách hàng nào khớp từ khoá. Thử tìm bằng số điện thoại hoặc mã khách.'
+          : 'Chưa có khách hàng nào.' }}
+        scroll={{ x: 'max-content' }}
       />
 
       <Modal
@@ -309,6 +367,7 @@ const Customers: React.FC = () => {
       >
         <Table
           dataSource={customerOrders}
+          loading={ordersLoading}
           rowKey="id"
           pagination={{ pageSize: 5 }}
           locale={{ emptyText: "Khách hàng chưa có đơn hàng nào" }}
@@ -336,7 +395,9 @@ const Customers: React.FC = () => {
               },
             },
           ]}
-        />
+        
+          scroll={{ x: 'max-content' }}
+          />
       </Modal>
     </div>
   );

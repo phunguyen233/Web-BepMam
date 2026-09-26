@@ -1,4 +1,4 @@
-import axiosClient from "./axiosClient";
+import axiosClient, { normalizePage } from "./axiosClient";
 
 export interface OrderItem {
   id?: number;
@@ -42,10 +42,57 @@ export interface Order {
 
 const endpoint = "/orders";
 
+export interface OrderPage {
+  data: Order[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: {
+    total: number;
+    pending: number;
+    shipping: number;
+    completed: number;
+    cancelled: number;
+    revenue: number | string;
+  };
+}
+
+export interface OrderQuery {
+  page: number;
+  limit: number;
+  status?: string;
+  /** Ngày bắt đầu theo thời gian NHẬN HÀNG, dạng YYYY-MM-DD. */
+  from?: string;
+  to?: string;
+  q?: string;
+}
+
 export const orderAPI = {
   getAll: async (): Promise<Order[]> => {
     const res = await axiosClient.get(endpoint);
     return res.data;
+  },
+
+  // Bản có phân trang + lọc phía server. Server chỉ đổi sang định dạng
+  // { data, total, summary } khi có tham số `page`, nên getAll() ở trên và
+  // shop-frontend vẫn nhận về mảng như cũ.
+  getPage: async (query: OrderQuery): Promise<OrderPage> => {
+    const res = await axiosClient.get(endpoint, { params: query });
+    const page = normalizePage<Order>(res.data, query.limit);
+    return {
+      ...page,
+      // Backend cũ không trả summary - tự tính từ dữ liệu đang có để các thẻ
+      // thống kê vẫn hiện số thay vì trống trơn.
+      summary: res.data?.summary ?? {
+        total: page.total,
+        pending: page.data.filter((o) => o.status === 'pending').length,
+        shipping: page.data.filter((o) => o.status === 'shipping').length,
+        completed: page.data.filter((o) => o.status === 'completed').length,
+        cancelled: page.data.filter((o) => o.status === 'cancelled').length,
+        revenue: page.data.filter((o) => o.status === 'completed')
+          .reduce((sum, o) => sum + (Number(o.total_price) || 0), 0),
+      },
+    };
   },
   getById: async (id: number): Promise<Order> => {
     const res = await axiosClient.get(`${endpoint}/${id}`);

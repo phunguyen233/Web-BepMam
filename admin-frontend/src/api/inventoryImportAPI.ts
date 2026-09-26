@@ -1,10 +1,24 @@
-import axios from "./axiosClient";
+import axios, { normalizePage } from "./axiosClient";
 import { InventoryImport } from "../types";
+
+export interface InventoryImportPage {
+  data: InventoryImport[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 export const inventoryImportAPI = {
   getAll: async (): Promise<InventoryImport[]> => {
     const res = await axios.get("/inventory-imports");
     return res.data;
+  },
+
+  // Bản có phân trang + tìm theo tên nguyên liệu. Chỉ kích hoạt khi truyền
+  // `page`, nên getAll() và getByIngredient() vẫn trả về mảng như cũ.
+  getPage: async (query: { page: number; limit: number; q?: string }): Promise<InventoryImportPage> => {
+    const res = await axios.get("/inventory-imports", { params: query });
+    return normalizePage<InventoryImport>(res.data, query.limit);
   },
 
   getById: async (id: number): Promise<InventoryImport> => {
