@@ -16,6 +16,7 @@ import {
   GiftOutlined,
   BarChartOutlined,
   LineChartOutlined,
+  CarOutlined,
   FileExcelOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
@@ -62,6 +63,7 @@ const GROUP_OF_PATH: Record<string, string> = {
   '/promotions': 'grp-thuc-don',
   '/daily-revenue': 'grp-bao-cao',
   '/reports': 'grp-bao-cao',
+  '/shipping-cost': 'grp-bao-cao',
   '/data-health': 'grp-bao-cao',
   '/branches': 'grp-quan-tri',
   '/staffs': 'grp-quan-tri',
@@ -129,6 +131,7 @@ export default function Sidebar() {
       label: 'Báo cáo',
       children: [
         { key: '/daily-revenue', icon: <LineChartOutlined />, label: link('/daily-revenue', 'Doanh thu ngày') },
+        { key: '/shipping-cost', icon: <CarOutlined />, label: link('/shipping-cost', 'Phí ship & chi phí') },
         { key: '/reports', icon: <FileExcelOutlined />, label: link('/reports', 'Xuất báo cáo') },
         {
           key: '/data-health',

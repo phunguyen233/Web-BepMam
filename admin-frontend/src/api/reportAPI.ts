@@ -62,6 +62,27 @@ export interface DataHealth {
   total_issues: number;
 }
 
+// Một dòng phí ship + chi phí, gộp theo khách và/hoặc theo ngày.
+export interface CustomerCostRow {
+  /** Có khi gộp theo ngày. */
+  date?: string;
+  /** Có khi gộp theo khách. */
+  customer_name?: string;
+  phone?: string;
+  address?: string;
+  so_don: number;
+  doanh_thu: number | string;
+  /** Phí ship THU của khách. */
+  ship_thu: number | string;
+  /** Phí ship TRẢ cho shipper. */
+  ship_tra: number | string;
+  /** thu − trả. Âm nghĩa là cửa hàng đang bù lỗ tiền vận chuyển. */
+  ship_chenh_lech: number | string;
+  gia_von: number | string;
+  vat_tu: number | string;
+  loi_nhuan: number | string;
+}
+
 export const reportAPI = {
   getReport: async (reportKey: string, params: Record<string, any>) => {
     const res = await axiosClient.get(`${endpoint}/${reportKey}`, { params });
@@ -87,6 +108,16 @@ export const reportAPI = {
   // công thức thì bán ra không trừ kho và giá vốn ghi 0.
   getDataHealth: async (): Promise<DataHealth> => {
     const res = await axiosClient.get(`${endpoint}/data-health`);
+    return res.data;
+  },
+
+  // Phí ship và chi phí, gộp theo ngày / theo khách / theo cả hai.
+  getCustomerCost: async (params: {
+    type: 'by_customer_day' | 'by_customer' | 'by_day';
+    startDate?: string;
+    endDate?: string;
+  }): Promise<CustomerCostRow[]> => {
+    const res = await axiosClient.get(`${endpoint}/customer_cost`, { params });
     return res.data;
   },
 };

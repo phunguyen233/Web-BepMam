@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Card, Row, Col, Typography, Button, Modal, DatePicker, Radio, Checkbox, InputNumber, Space, message, Form, Table, Tooltip, Empty } from 'antd';
-import { FileExcelOutlined, BarChartOutlined, ShoppingCartOutlined, ShopOutlined, UserOutlined, DatabaseOutlined, AppstoreOutlined, PartitionOutlined, QuestionCircleOutlined, EyeOutlined, ClusterOutlined } from '@ant-design/icons';
+import { FileExcelOutlined, BarChartOutlined, ShoppingCartOutlined, ShopOutlined, UserOutlined, DatabaseOutlined, AppstoreOutlined, PartitionOutlined, QuestionCircleOutlined, EyeOutlined, ClusterOutlined, CarOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { saveAs } from 'file-saver';
 import ExcelJS from 'exceljs';
@@ -32,6 +32,7 @@ const cardItems = [
   { key: 'ingredients', label: 'Nguyên liệu', icon: <PartitionOutlined /> },
   { key: 'recipes', label: 'Công thức', icon: <ShopOutlined /> },
   { key: 'branches', label: 'So sánh chi nhánh', icon: <ClusterOutlined /> },
+  { key: 'customer_cost', label: 'Phí ship & chi phí', icon: <CarOutlined /> },
 ];
 
 const reportOptions: ReportOptions = {
@@ -191,6 +192,29 @@ const reportOptions: ReportOptions = {
       { label: 'Giá trị đơn trung bình', value: 'avg_order_value' },
     ],
   },
+  customer_cost: {
+    title: 'PHÍ SHIP & CHI PHÍ THEO KHÁCH HÀNG',
+    radioOptions: [
+      { label: 'Từng khách theo ngày', value: 'by_customer_day' },
+      { label: 'Gộp theo khách', value: 'by_customer' },
+      { label: 'Gộp theo ngày', value: 'by_day' },
+    ],
+    filters: [],
+    fields: [
+      { label: 'Ngày', value: 'date' },
+      { label: 'Khách hàng', value: 'customer_name' },
+      { label: 'Số điện thoại', value: 'phone' },
+      { label: 'Địa chỉ', value: 'address' },
+      { label: 'Số đơn', value: 'so_don' },
+      { label: 'Doanh thu', value: 'doanh_thu' },
+      { label: 'Phí ship thu của khách', value: 'ship_thu' },
+      { label: 'Phí ship trả shipper', value: 'ship_tra' },
+      { label: 'Chênh lệch ship', value: 'ship_chenh_lech' },
+      { label: 'Giá vốn', value: 'gia_von' },
+      { label: 'Vật tư đóng gói', value: 'vat_tu' },
+      { label: 'Lợi nhuận', value: 'loi_nhuan' },
+    ],
+  },
   recipes: {
     title: 'XUẤT BÁO CÁO CÔNG THỨC',
     radioOptions: [
@@ -211,6 +235,45 @@ const reportOptions: ReportOptions = {
 };
 
 const reportFieldsByType: Record<string, Record<string, ReportField[]>> = {
+  customer_cost: {
+    by_customer_day: [
+      { label: 'Ngày', value: 'date' },
+      { label: 'Khách hàng', value: 'customer_name' },
+      { label: 'Số điện thoại', value: 'phone' },
+      { label: 'Số đơn', value: 'so_don' },
+      { label: 'Doanh thu', value: 'doanh_thu' },
+      { label: 'Phí ship thu của khách', value: 'ship_thu' },
+      { label: 'Phí ship trả shipper', value: 'ship_tra' },
+      { label: 'Chênh lệch ship', value: 'ship_chenh_lech' },
+      { label: 'Giá vốn', value: 'gia_von' },
+      { label: 'Vật tư đóng gói', value: 'vat_tu' },
+      { label: 'Lợi nhuận', value: 'loi_nhuan' },
+    ],
+    by_customer: [
+      { label: 'Khách hàng', value: 'customer_name' },
+      { label: 'Số điện thoại', value: 'phone' },
+      { label: 'Địa chỉ', value: 'address' },
+      { label: 'Số đơn', value: 'so_don' },
+      { label: 'Doanh thu', value: 'doanh_thu' },
+      { label: 'Phí ship thu của khách', value: 'ship_thu' },
+      { label: 'Phí ship trả shipper', value: 'ship_tra' },
+      { label: 'Chênh lệch ship', value: 'ship_chenh_lech' },
+      { label: 'Giá vốn', value: 'gia_von' },
+      { label: 'Vật tư đóng gói', value: 'vat_tu' },
+      { label: 'Lợi nhuận', value: 'loi_nhuan' },
+    ],
+    by_day: [
+      { label: 'Ngày', value: 'date' },
+      { label: 'Số đơn', value: 'so_don' },
+      { label: 'Doanh thu', value: 'doanh_thu' },
+      { label: 'Phí ship thu của khách', value: 'ship_thu' },
+      { label: 'Phí ship trả shipper', value: 'ship_tra' },
+      { label: 'Chênh lệch ship', value: 'ship_chenh_lech' },
+      { label: 'Giá vốn', value: 'gia_von' },
+      { label: 'Vật tư đóng gói', value: 'vat_tu' },
+      { label: 'Lợi nhuận', value: 'loi_nhuan' },
+    ],
+  },
   branches: {
     comparison: [
       { label: 'Chi nhánh', value: 'branch_name' },
@@ -605,7 +668,7 @@ const exportExcelReport = async (
 // hàng" âm thầm chỉ ra khách đăng ký trong tháng này, còn khách cũ thì biến mất
 // mà người dùng không hề biết. Giờ danh sách này quyết định cả hai việc: hiện ô
 // chọn ngày, VÀ có gửi ngày lên server hay không.
-const REPORTS_WITH_DATE_RANGE = ['revenue', 'orders', 'inventory', 'products', 'customers', 'ingredients', 'branches'];
+const REPORTS_WITH_DATE_RANGE = ['revenue', 'orders', 'inventory', 'products', 'customers', 'ingredients', 'branches', 'customer_cost'];
 
 // Gợi ý ý nghĩa khoảng ngày cho từng nhóm, vì cùng một ô lịch nhưng mỗi báo cáo
 // hiểu một kiểu - không nói rõ thì người dùng dễ tưởng mình lọc nhầm.
@@ -617,11 +680,12 @@ const DATE_RANGE_HINT: Record<string, string> = {
   customers: 'Lọc số đơn của khách trong kỳ. Danh sách khách vẫn hiện đầy đủ, trừ báo cáo "Khách hàng mới" lọc theo ngày đăng ký.',
   ingredients: 'Chỉ áp dụng cho hai báo cáo lịch sử nhập/xuất. Tồn kho luôn là số hiện tại.',
   branches: 'Lọc theo ngày tạo đơn. Chỉ tính đơn đã hoàn thành.',
+  customer_cost: 'Lọc theo ngày tạo đơn. Chỉ tính đơn đã hoàn thành. Chênh lệch ship âm nghĩa là cửa hàng đang bù lỗ vận chuyển.',
 };
 
 const formatCell = (value: any, fieldKey: string) => {
   if (value === null || typeof value === 'undefined' || value === '') return '—';
-  if (/(revenue|price|cost|spent|profit|amount|value|doanh_thu)/i.test(fieldKey) && !isNaN(Number(value))) {
+  if (/(revenue|price|cost|spent|profit|amount|value|doanh_thu|ship_|gia_von|vat_tu|loi_nhuan|chenh_lech)/i.test(fieldKey) && !isNaN(Number(value))) {
     return `${Number(value).toLocaleString('vi-VN')} đ`;
   }
   if (/(created_at|transaction_date)/i.test(fieldKey)) {

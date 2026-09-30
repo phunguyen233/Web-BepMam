@@ -22,6 +22,7 @@ import Branches from "./pages/Branches";
 import Reports from "./pages/Reports";
 import ActivityLogs from "./pages/ActivityLogs";
 import DataHealth from "./pages/DataHealth";
+import ShippingCost from "./pages/ShippingCost";
 import Guide from "./pages/Guide";
 import Auth from "./pages/Auth";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
@@ -106,6 +107,7 @@ function InnerApp() {
                 <Route path="/api-key" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ApiKey /></RequireAuth>} />
                 <Route path="/activity-logs" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ActivityLogs /></RequireAuth>} />
                 <Route path="/data-health" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><DataHealth /></RequireAuth>} />
+                <Route path="/shipping-cost" element={isStaff ? <Navigate to="/dashboard" replace /> : <RequireAuth><ShippingCost /></RequireAuth>} />
                 <Route path="/guide" element={<RequireAuth><Guide /></RequireAuth>} />
                 <Route path="*" element={<RequireAuth><Dashboard /></RequireAuth>} />
               </Routes>

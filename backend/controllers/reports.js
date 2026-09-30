@@ -795,6 +795,92 @@ const getBranchesReport = async (shop_id, type, filters, ctx) => {
   }
 };
 
+// Phí ship và chi phí theo NGÀY cho TỪNG KHÁCH HÀNG.
+//
+// Vì sao tách riêng thành một nhóm báo cáo: dữ liệu thật cho thấy cửa hàng thu
+// của khách 121.000đ tiền ship nhưng trả shipper 5.901.000đ - lỗ 5,78 triệu, gần
+// bằng 2/3 tổng giá vốn. Con số đó trước đây nằm rải trong từng đơn nên không ai
+// thấy. Gộp theo khách và theo ngày thì lộ ra ngay khách nào đang lỗ tiền ship.
+//
+// Chỉ tính đơn ĐÃ HOÀN THÀNH, giống mọi báo cáo tiền khác trong hệ thống.
+const getCustomerCostReport = async (shop_id, type, filters, ctx) => {
+  const { branchId, isTz } = ctx;
+
+  // Các cột tiền dùng chung cho cả ba cách gộp.
+  const moneyColumns = `
+      COUNT(*)::INT                                        AS so_don,
+      COALESCE(SUM(o.total_price), 0)::numeric              AS doanh_thu,
+      COALESCE(SUM(o.shipping_fee), 0)::numeric             AS ship_thu,
+      COALESCE(SUM(o.actual_shipping_fee), 0)::numeric      AS ship_tra,
+      -- Số dương = thu bù đủ tiền ship; số âm = cửa hàng đang bù lỗ vận chuyển.
+      (COALESCE(SUM(o.shipping_fee), 0) - COALESCE(SUM(o.actual_shipping_fee), 0))::numeric AS ship_chenh_lech,
+      COALESCE(SUM(o.total_cost), 0)::numeric               AS gia_von,
+      COALESCE(SUM(o.total_expense), 0)::numeric            AS vat_tu,
+      COALESCE(SUM(o.profit), 0)::numeric                   AS loi_nhuan`;
+
+  const buildScope = (params) =>
+    `o.shop_id = $1${COMPLETED_ONLY}${branchClause(params, 'o.branch_id', branchId)}${dateClause(params, 'o.created_at', filters, isTz)}`;
+
+  // Khách lẻ (customer_id NULL) vẫn phải hiện - đó là 30 đơn và gần 800k tiền
+  // ship trong dữ liệu thật, bỏ qua thì tổng không khớp.
+  const customerLabel = `COALESCE(c.name, 'Khách lẻ')`;
+
+  switch (type) {
+    case 'by_customer_day': {
+      const params = createParams([shop_id]);
+      const localExpr = localTime('o.created_at', isTz);
+      const query = `
+        SELECT
+          TO_CHAR(date_trunc('day', ${localExpr}), 'YYYY-MM-DD') AS date,
+          ${customerLabel} AS customer_name,
+          COALESCE(c.phone, '') AS phone,
+          ${moneyColumns}
+        FROM orders o
+        LEFT JOIN customers c ON o.customer_id = c.id
+        WHERE ${buildScope(params)}
+        GROUP BY date_trunc('day', ${localExpr}), c.id, c.name, c.phone
+        ORDER BY date DESC, ship_tra DESC`;
+      const result = await db.query(query, params.values);
+      return result.rows;
+    }
+
+    case 'by_customer': {
+      const params = createParams([shop_id]);
+      const query = `
+        SELECT
+          ${customerLabel} AS customer_name,
+          COALESCE(c.phone, '') AS phone,
+          COALESCE(c.address, '') AS address,
+          ${moneyColumns}
+        FROM orders o
+        LEFT JOIN customers c ON o.customer_id = c.id
+        WHERE ${buildScope(params)}
+        GROUP BY c.id, c.name, c.phone, c.address
+        ORDER BY ship_tra DESC`;
+      const result = await db.query(query, params.values);
+      return result.rows;
+    }
+
+    case 'by_day': {
+      const params = createParams([shop_id]);
+      const localExpr = localTime('o.created_at', isTz);
+      const query = `
+        SELECT
+          TO_CHAR(date_trunc('day', ${localExpr}), 'YYYY-MM-DD') AS date,
+          ${moneyColumns}
+        FROM orders o
+        WHERE ${buildScope(params)}
+        GROUP BY date_trunc('day', ${localExpr})
+        ORDER BY date DESC`;
+      const result = await db.query(query, params.values);
+      return result.rows;
+    }
+
+    default:
+      return [];
+  }
+};
+
 const REPORT_HANDLERS = {
   revenue: getRevenueReport,
   orders: getOrdersReport,
@@ -804,6 +890,7 @@ const REPORT_HANDLERS = {
   ingredients: getIngredientsReport,
   recipes: getRecipesReport,
   branches: getBranchesReport,
+  customer_cost: getCustomerCostReport,
 };
 
 exports.getReport = async (req, res, next) => {
